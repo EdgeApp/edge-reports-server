@@ -182,3 +182,10 @@ export const safeParseFloat = (val: string): number => {
   if (val === '') return 0
   return parseFloat(val)
 }
+
+/** Blank or malformed amounts would otherwise be reported as 0. */
+export const parseOrderAmount = (amount: string, orderId: string): number => {
+  const out = amount.trim() === '' ? NaN : Number(amount)
+  if (!Number.isFinite(out)) throw new Error(`Invalid amount in ${orderId}`)
+  return out
+}

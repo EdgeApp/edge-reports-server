@@ -11,6 +11,7 @@ export type TokenType =
   | 'xrpl'
   | 'colon-delimited'
   | 'lowercase'
+  | 'hypercore'
   | null
 
 export const tokenTypes: Record<string, TokenType> = {
@@ -48,6 +49,7 @@ export const tokenTypes: Record<string, TokenType> = {
   fio: null,
   groestlcoin: null,
   hedera: null,
+  hypercore: 'hypercore',
   hyperevm: 'evm',
   liberland: 'simple',
   litecoin: null,
@@ -90,6 +92,8 @@ export type CurrencyCodeToAssetMapping = Record<
 >
 
 export type ChainNameToPluginIdMapping = Record<string, string>
+
+const HYPERCORE_HYPE_TOKEN_ID = '0d01dc56dcaaca66ad901c959b4011ec'
 
 export const createTokenId = (
   pluginType: TokenType,
@@ -158,10 +162,42 @@ export const createTokenId = (
       return contractAddress.toLowerCase()
     }
 
+    // HyperCore token ids are 16 bytes. Some partners pad them to 20 bytes
+    // with trailing zeros, to look like EVM addresses. HYPE has an id too,
+    // but it is the native coin:
+    case 'hypercore': {
+      const hex = contractAddress.toLowerCase().replace(/^0x/, '')
+      if (!/^[0-9a-f]{32}(00000000)?$/.test(hex)) {
+        throw new Error(
+          `Invalid HyperCore token id "${contractAddress}" for ${currencyCode}`
+        )
+      }
+      const tokenId = hex.slice(0, 32)
+      return tokenId === HYPERCORE_HYPE_TOKEN_ID ? null : tokenId
+    }
+
     default: {
       // No token support:
       // these chains don't support tokens
       throw new Error('Tokens are not supported for this chain')
     }
+  }
+}
+
+/**
+ * Every HyperCore asset has a token id. Without a usable one, a token would
+ * count as native HYPE.
+ */
+export const checkHyperCoreToken = (
+  chainPluginId: string,
+  currencyCode: string,
+  tokenId: EdgeTokenId
+): void => {
+  if (
+    chainPluginId === 'hypercore' &&
+    tokenId == null &&
+    currencyCode.toUpperCase() !== 'HYPE'
+  ) {
+    throw new Error(`Missing HyperCore token id for ${currencyCode}`)
   }
 }

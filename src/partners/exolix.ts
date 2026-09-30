@@ -19,7 +19,12 @@ import {
   Status
 } from '../types'
 import { retryFetch, smartIsoDateFromTimestamp } from '../util'
-import { createTokenId, EdgeTokenId, tokenTypes } from '../util/asEdgeTokenId'
+import {
+  checkHyperCoreToken,
+  createTokenId,
+  EdgeTokenId,
+  tokenTypes
+} from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
 // Start date for Exolix transactions
@@ -127,7 +132,7 @@ const EXOLIX_NETWORK_TO_PLUGIN_ID: Record<string, string> = {
   FIO: 'fio',
   FTM: 'fantom',
   HBAR: 'hedera',
-  HYPE: 'hyperevm',
+  HYPE: 'hypercore',
   LTC: 'litecoin',
   MATIC: 'polygon',
   OPTIMISM: 'optimism',
@@ -157,7 +162,6 @@ const EXOLIX_NETWORK_TO_PLUGIN_ID: Record<string, string> = {
 // These should be skipped when creating tokenId. Ideally providers should leave contracts empty for native tokens.
 const GASTOKEN_CONTRACTS = [
   '0', // ALGO, TRX placeholder
-  '0x0d01dc56dcaaca66ad901c959b4011ec', // HYPE native
   '0x1953cab0E5bFa6D4a9BaD6E05fD46C1CC6527a5a', // ETC wrapped
   '0x471ece3750da237f93b8e339c536989b8978a438', // CELO native token
   '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', // ETH native placeholder
@@ -168,6 +172,12 @@ const GASTOKEN_CONTRACTS = [
   'uosmo', // OSMO native denom
   'xrp' // XRP native
 ]
+
+// Exolix lists these HyperCore tokens without a contract:
+const HYPERCORE_CONTRACTS: Record<string, string> = {
+  HFUN: '0xbaf265ef389da684513d98d68edf4eae',
+  PURR: '0xc1fb593aeffbeb02f85e0308e9956a90'
+}
 
 interface AssetInfo {
   chainPluginId: string | undefined
@@ -202,11 +212,16 @@ function getAssetInfo(
   // Get evmChainId if this is an EVM chain
   const evmChainId = EVM_CHAIN_IDS[chainPluginId]
 
+  if (contract == null && chainPluginId === 'hypercore') {
+    contract = HYPERCORE_CONTRACTS[currencyCode] ?? null
+  }
+
   // Look up tokenId from contract address
   let tokenId: EdgeTokenId = null
   if (contract != null) {
+    const contractLower = contract.toLowerCase()
     const isGasToken = GASTOKEN_CONTRACTS.some(
-      c => c.toLowerCase() === contract.toLowerCase()
+      c => c.toLowerCase() === contractLower
     )
     if (isGasToken && network.toLowerCase() === currencyCode.toLowerCase()) {
       tokenId = null
@@ -220,6 +235,7 @@ function getAssetInfo(
       tokenId = createTokenId(tokenType, currencyCode, contract)
     }
   }
+  checkHyperCoreToken(chainPluginId, currencyCode, tokenId)
 
   return { chainPluginId, evmChainId, tokenId }
 }

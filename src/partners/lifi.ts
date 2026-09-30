@@ -59,7 +59,7 @@ const asTransfer = asObject({
   // fromAddress: asString,
   toAddress: asString,
   // tool: asString,
-  status: asString
+  status: asStatuses
   // substatus: asString,
   // substatusMessage: asString,
   // metadata: asObject({
@@ -185,6 +185,19 @@ export function processLifiTx(
   }
   const depositAmount = Number(tx.sending.amount) / 10 ** depositToken.decimals
   const payoutAmount = Number(tx.receiving.amount) / 10 ** payoutToken.decimals
+  if (
+    tx.sending.amount.trim() === '' ||
+    tx.receiving.amount.trim() === '' ||
+    !Number.isFinite(depositAmount) ||
+    !Number.isFinite(payoutAmount)
+  ) {
+    throw new Error(`Invalid amount in ${tx.sending.txHash}`)
+  }
+  // An empty string means LI.FI has no price, not a price of zero:
+  const amountUsd = [tx.sending.amountUSD, tx.receiving.amountUSD].find(
+    amount => amount != null && amount.trim() !== ''
+  )
+  const usdValue = Number(amountUsd ?? '-1')
 
   // Get the currencCode of the gasToken as we'll use this to determine if this is
   // a token swap. If there's not gasToken object, use the token object.
@@ -211,9 +224,17 @@ export function processLifiTx(
   // If the token code and chain code match, this is a gas token so
   // tokenId = null
   const depositTokenAddress =
-    depositTokenCode !== depositChainCode ? depositToken.address : null
+    depositToken.chainId === HYPERCORE_CHAIN_ID
+      ? getHyperCoreAddress(depositToken)
+      : depositTokenCode !== depositChainCode
+      ? depositToken.address
+      : null
   const payoutTokenAddress =
-    payoutTokenCode !== payoutChainCode ? payoutToken.address : null
+    payoutToken.chainId === HYPERCORE_CHAIN_ID
+      ? getHyperCoreAddress(payoutToken)
+      : payoutTokenCode !== payoutChainCode
+      ? payoutToken.address
+      : null
 
   // Try to determine the EVM chain id from the token chain id. Lifi
   // has chainIds for non-EVM chains like Solana so we have to filter them out.
@@ -227,12 +248,14 @@ export function processLifiTx(
       : undefined
 
   // Determine the chain plugin id and token id.
-  // Try using the gas token code first, then chain id if we have one.
+  // Try using the chain id first, then the gas token code.
   const depositChainPluginId =
     REVERSE_EVM_CHAIN_IDS[depositEvmChainId ?? 0] ??
+    NON_EVM_CHAIN_IDS[depositToken.chainId ?? 0] ??
     MAINNET_CODE_TRANSCRIPTION[depositChainCode]
   const payoutChainPluginId =
     REVERSE_EVM_CHAIN_IDS[payoutEvmChainId ?? 0] ??
+    NON_EVM_CHAIN_IDS[payoutToken.chainId ?? 0] ??
     MAINNET_CODE_TRANSCRIPTION[payoutChainCode]
 
   if (depositChainPluginId == null || payoutChainPluginId == null) {
@@ -292,7 +315,7 @@ export function processLifiTx(
       payoutAmount,
       timestamp,
       isoDate,
-      usdValue: Number(tx.sending.amountUSD ?? tx.receiving.amountUSD ?? '-1'),
+      usdValue: Number.isFinite(usdValue) ? usdValue : -1,
       rawTx
     }
     if (statusMap[tx.status] === 'complete') {
@@ -313,6 +336,33 @@ export function processLifiTx(
     log.error(String(e))
     throw e
   }
+}
+
+const HYPERCORE_CHAIN_ID = 1337
+
+// LI.FI chain ids for non-EVM chains whose gas token code is ambiguous.
+// HyperCore reports either HYPE or USDC as its gas token, and HyperEVM pays gas
+// in HYPE too:
+const NON_EVM_CHAIN_IDS: Record<number, string> = {
+  [HYPERCORE_CHAIN_ID]: 'hypercore'
+}
+
+// LI.FI lists USDC in a HyperCore perps account under its Arbitrum address. It
+// is the same asset as USDC in the spot account:
+const HYPERCORE_PERPS_USDC = '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
+const HYPERCORE_SPOT_USDC = '0x6d1e7cde53ba9467b783cb7c530ce054'
+
+/**
+ * Every HyperCore asset has a token id, HYPE included, and the gas token says
+ * nothing about which one is native. `createTokenId` maps the HYPE id to null.
+ */
+function getHyperCoreAddress(token: ReturnType<typeof asToken>): string {
+  if (token.address == null) {
+    throw new Error(`Missing HyperCore token id for ${token.symbol}`)
+  }
+  return token.address.toLowerCase() === HYPERCORE_PERPS_USDC
+    ? HYPERCORE_SPOT_USDC
+    : token.address
 }
 
 const MAINNET_CODE_TRANSCRIPTION: Record<string, string> = {

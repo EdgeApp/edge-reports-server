@@ -19,8 +19,13 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, safeParseFloat, snooze } from '../util'
-import { createTokenId, EdgeTokenId, tokenTypes } from '../util/asEdgeTokenId'
+import { parseOrderAmount, retryFetch, snooze } from '../util'
+import {
+  checkHyperCoreToken,
+  createTokenId,
+  EdgeTokenId,
+  tokenTypes
+} from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
 const MAX_RETRIES = 5
@@ -170,6 +175,7 @@ const LETSEXCHANGE_NETWORK_TO_PLUGIN_ID: Record<string, string> = {
   FTM: 'fantom',
   GRS: 'groestlcoin',
   HBAR: 'hedera',
+  HYPE: 'hypercore',
   HYPEEVM: 'hyperevm',
   LTC: 'litecoin',
   MATIC: 'polygon',
@@ -359,6 +365,7 @@ function getAssetInfo(
     // createTokenId will throw if the chain doesn't support tokens
     tokenId = createTokenId(tokenType, currencyCode, contractAddress)
   }
+  checkHyperCoreToken(chainPluginId, currencyCode, tokenId)
 
   return { chainPluginId, evmChainId, tokenId }
 }
@@ -523,6 +530,12 @@ export async function processLetsExchangeTx(
     throw new Error(`Unknown LetsExchange status "${tx.status}"`)
   }
 
+  // An unfinished order can have no amounts yet:
+  const parseAmount = (amount: string): number =>
+    amount.trim() === '' && status !== 'complete'
+      ? 0
+      : parseOrderAmount(amount, tx.transaction_id)
+
   const standardTx: StandardTx = {
     status,
     orderId: tx.transaction_id,
@@ -533,7 +546,7 @@ export async function processLetsExchangeTx(
     depositChainPluginId: depositAsset?.chainPluginId,
     depositEvmChainId: depositAsset?.evmChainId,
     depositTokenId: depositAsset?.tokenId,
-    depositAmount: safeParseFloat(tx.deposit_amount),
+    depositAmount: parseAmount(tx.deposit_amount),
     direction: null,
     exchangeType: 'swap',
     paymentType: null,
@@ -543,7 +556,7 @@ export async function processLetsExchangeTx(
     payoutChainPluginId: payoutAsset?.chainPluginId,
     payoutEvmChainId: payoutAsset?.evmChainId,
     payoutTokenId: payoutAsset?.tokenId,
-    payoutAmount: safeParseFloat(tx.withdrawal_amount),
+    payoutAmount: parseAmount(tx.withdrawal_amount),
     timestamp,
     isoDate,
     usdValue: -1,
