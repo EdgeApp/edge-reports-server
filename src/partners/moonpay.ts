@@ -81,6 +81,25 @@ interface EdgeAssetInfo {
 
 type MoonpayCurrencyMetadata = ReturnType<typeof asMoonpayCurrencyMetadata>
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+
+// Contract addresses, besides the zero address, that Moonpay reports for a
+// chain's native gas token. Keys are Edge pluginIds; addresses are lowercase.
+const NATIVE_CONTRACT_ALIASES: Record<string, string[]> = {
+  // Polygon's native-token precompile, reported for matic_polygon
+  polygon: ['0x0000000000000000000000000000000000001010']
+}
+
+function isNativeContractAddress(
+  chainPluginId: string,
+  contractAddress: string
+): boolean {
+  const address = contractAddress.toLowerCase()
+  if (address === ZERO_ADDRESS) return true
+  const aliases = NATIVE_CONTRACT_ALIASES[chainPluginId] ?? []
+  return aliases.includes(address)
+}
+
 /**
  * Process Moonpay currency metadata to extract Edge asset info
  */
@@ -120,14 +139,15 @@ function processMetadata(
   }
 
   // Determine tokenId from contract address
-  // If we have a chainPluginId but no contract address, it's a native/mainnet gas token (tokenId = null)
-  // If we have a contract address, create the tokenId
+  // No contract address, or a native contract address (zero address or a
+  // chain-specific alias), means the native/mainnet gas token (tokenId = null).
+  // Any other contract address creates the tokenId.
   let tokenId: EdgeTokenId = null
   const contractAddress = metadata.contractAddress
   if (chainPluginId != null) {
     if (
       contractAddress != null &&
-      contractAddress !== '0x0000000000000000000000000000000000000000'
+      !isNativeContractAddress(chainPluginId, contractAddress)
     ) {
       const tokenType = tokenTypes[chainPluginId]
       if (tokenType == null) {

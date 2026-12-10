@@ -38,6 +38,7 @@
 - fixed: Report LetsExchange orders whose network cannot be resolved instead of silently dropping their chain and token data
 - fixed: Tolerate unexpected types on nexchange's nullable response fields, and treat a zero contract address as the chain's native asset instead of minting a tokenId for the gas asset
 - fixed: Moonpay by adding Revolut payment type
+- fixed: Moonpay reports Polygon MATIC transactions as native instead of a token
 - fixed: Use v2 rates API
 - fixed: Repair the broken mocha test suite (correct util.test.ts import and stale analytics fixtures) so npm test passes
 - fixed: Record Robinhood Chain orders from ChangeNOW, Rango, LI.FI, SideShift, LetsExchange and Nexchange
