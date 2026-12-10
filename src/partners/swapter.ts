@@ -82,11 +82,47 @@ const asSwapterTx = asObject({
   )
 })
 
+// `total` is the number of pages at the requested page size, not the number
+// of orders: with 28,038 orders, 200 per page reports 141 and 5 per page 5,608.
 const asSwapterResult = asObject({
   page: asNumber,
   total: asNumber,
   data: asArray(asUnknown)
 })
+type SwapterResult = ReturnType<typeof asSwapterResult>
+
+interface SwapterPageRequest {
+  page: number
+  items: number
+  timeFrom: number
+  timeTo: number
+}
+
+export type FetchSwapterPage = (
+  apiKey: string,
+  request: SwapterPageRequest
+) => Promise<SwapterResult>
+
+const defaultFetchSwapterPage: FetchSwapterPage = async (apiKey, request) => {
+  const response = await retryFetch(
+    'https://api.swapter.io/personal/exchange/tool-history',
+    {
+      method: 'POST',
+      headers: {
+        'X-Api-Key': apiKey,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(request)
+    }
+  )
+
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(`Swapter error on page:${request.page} ${text}`)
+  }
+
+  return asSwapterResult(await response.json())
+}
 
 type SwapterTx = ReturnType<typeof asSwapterTx>
 type SwapterStatus = ReturnType<typeof asSwapterStatus>
@@ -117,7 +153,8 @@ const statusMap: { [key in SwapterStatus]: Status } = {
 }
 
 export const querySwapter = async (
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  fetchPage: FetchSwapterPage = defaultFetchSwapterPage
 ): Promise<PluginResult> => {
   const { log } = pluginParams
   const { settings, apiKeys } = asStandardPluginParams(pluginParams)
@@ -157,30 +194,12 @@ export const querySwapter = async (
   let pageCount = 0
   for (; pageCount < MAX_PAGES; pageCount++) {
     try {
-      const response = await retryFetch(
-        'https://api.swapter.io/personal/exchange/tool-history',
-        {
-          method: 'POST',
-          headers: {
-            'X-Api-Key': apiKey,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            page,
-            items: LIMIT,
-            timeFrom: previousTimestamp,
-            timeTo: queryTimeTo
-          })
-        }
-      )
-
-      if (!response.ok) {
-        const text = await response.text()
-        log.error(`Swapter error on page:${page}`)
-        throw new Error(text)
-      }
-
-      const result = asSwapterResult(await response.json())
+      const result = await fetchPage(apiKey, {
+        page,
+        items: LIMIT,
+        timeFrom: previousTimestamp,
+        timeTo: queryTimeTo
+      })
       const txs = result.data
 
       if (txs.length === 0) {
@@ -204,8 +223,7 @@ export const querySwapter = async (
 
       log(`Swapter page ${page} latestIsoDate ${newLatestIsoDate}`)
 
-      const loaded = page * LIMIT
-      if (loaded >= result.total) {
+      if (page >= result.total) {
         completed = true
         break
       }
