@@ -29,6 +29,7 @@
 - changed: v2 filter dropdowns read "Select filtered" while searching, and it selects exactly the matching rows
 - changed: Save Banxa backfill progress every 12 weeks of orders
 - fixed: Sideshift queries stop once an account has no newer completed orders
+- fixed: Changehero records orders on Arc, Monad and unmapped chains instead of losing older orders
 - fixed: Show Simplex, LibertyX and Changelly volume under its real network in the v2 dashboard instead of "Unknown network"
 - fixed: Record Banxa orders for TON, FIL, XTZ and DAI on Ethereum
 - fixed: Record Banxa orders for an unrecognized coin under an unknown network instead of halting the Banxa query

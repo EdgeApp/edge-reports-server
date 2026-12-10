@@ -87,6 +87,7 @@ const statusMap: { [key in ChangeHeroStatus]: Status } = {
 const CHANGEHERO_CHAIN_TO_PLUGIN_ID: Record<string, string> = {
   algorand: 'algorand',
   arbitrum: 'arbitrum',
+  arc: 'arc',
   avalanche: 'avalanche',
   'avalanche_(c-chain)': 'avalanche',
   base: 'base',
@@ -106,6 +107,7 @@ const CHANGEHERO_CHAIN_TO_PLUGIN_ID: Record<string, string> = {
   hedera: 'hedera',
   hypeevm: 'hyperevm',
   litecoin: 'litecoin',
+  monad: 'monad',
   monero: 'monero',
   optimism: 'optimism',
   polkadot: 'polkadot',
@@ -121,7 +123,7 @@ const CHANGEHERO_CHAIN_TO_PLUGIN_ID: Record<string, string> = {
 }
 
 // Cache for currency contract addresses: key = "TICKER_chain" -> contractAddress
-interface CurrencyInfo {
+export interface CurrencyInfo {
   contractAddress: string | null
 }
 let currencyCache: Map<string, CurrencyInfo> | null = null
@@ -234,30 +236,47 @@ async function fetchCurrencyCache(
 interface AssetInfo {
   chainPluginId: string | undefined
   evmChainId: number | undefined
-  tokenId: EdgeTokenId
+  tokenId: EdgeTokenId | undefined
 }
 
-function getAssetInfo(
+// A side of an order we cannot resolve to an Edge asset
+const NO_ASSET: AssetInfo = {
+  chainPluginId: undefined,
+  evmChainId: undefined,
+  tokenId: undefined
+}
+
+/**
+ * Resolve a Changehero chain and ticker to an Edge asset. An unresolved asset
+ * logs a warning and comes back empty, so the order is still recorded (as an
+ * unknown network) and the rest of the run continues.
+ */
+export function getAssetInfo(
   currencyCache: Map<string, CurrencyInfo>,
   chain: string | undefined,
   currencyCode: string,
-  isoDate: string
+  isoDate: string,
+  orderId: string,
+  log: ScopedLog
 ): AssetInfo {
+  const unresolved = (reason: string): AssetInfo => {
+    log.warn(`${reason} for ${orderId}`)
+    return NO_ASSET
+  }
   const isBeforeCutoff = isoDate < CHAIN_FIELDS_REQUIRED_DATE
 
-  // Get chainPluginId from chain - throw if unknown (unless before cutoff date)
   if (chain == null) {
     if (isBeforeCutoff) {
       // Allow older transactions to skip asset info
       return { chainPluginId: undefined, evmChainId: undefined, tokenId: null }
     }
-    throw new Error(`Missing chain for currency ${currencyCode}`)
+    return unresolved(`Missing chain for currency ${currencyCode}`)
   }
 
   const chainPluginId = CHANGEHERO_CHAIN_TO_PLUGIN_ID[chain.toLowerCase()]
   if (chainPluginId == null) {
-    throw new Error(
-      `Unknown Changehero chain "${chain}" for currency ${currencyCode}. Add mapping to CHANGEHERO_CHAIN_TO_PLUGIN_ID.`
+    return unresolved(
+      `Unknown Changehero chain "${chain}" for currency ${currencyCode}`
     )
   }
 
@@ -269,13 +288,13 @@ function getAssetInfo(
   const key = makeCurrencyCacheKey(currencyCode, chain)
   const currencyInfo = currencyCache.get(key)
   if (currencyInfo == null) {
-    throw new Error(`Currency info not found for ${currencyCode} on ${chain}`)
+    return unresolved(`Currency info not found for ${currencyCode} on ${chain}`)
   }
-  if (currencyInfo?.contractAddress != null) {
+  if (currencyInfo.contractAddress != null) {
     const tokenType = tokenTypes[chainPluginId]
     if (tokenType == null) {
-      throw new Error(
-        `Unknown tokenType for chainPluginId "${chainPluginId}" (currency: ${currencyCode}, chain: ${chain}). Add tokenType to tokenTypes.`
+      return unresolved(
+        `Unknown tokenType for chainPluginId "${chainPluginId}" (currency: ${currencyCode}, chain: ${chain})`
       )
     }
     // createTokenId will throw if the chain doesn't support tokens
@@ -289,69 +308,89 @@ function getAssetInfo(
   return { chainPluginId, evmChainId, tokenId }
 }
 
+export type FetchChangeHeroPage = (
+  apiKey: string,
+  offset: number,
+  log: ScopedLog
+) => Promise<unknown[]>
+
+const defaultFetchChangeHeroPage: FetchChangeHeroPage = async (
+  apiKey,
+  offset,
+  log
+) => {
+  const params = {
+    id: '',
+    currency: '',
+    payoutAddress: '',
+    offset,
+    limit: LIMIT
+  }
+
+  const response = await retryFetch(API_URL, {
+    headers: { 'Content-Type': 'application/json', 'api-key': apiKey },
+    method: 'POST',
+    body: JSON.stringify({
+      method: 'getTransactions',
+      params
+    })
+  })
+
+  if (!response.ok) {
+    const text = await response.text()
+    log.error(text)
+    throw new Error(text)
+  }
+
+  const result = await response.json()
+  return asChangeHeroResult(result).result
+}
+
 export async function queryChangeHero(
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  fetchPage: FetchChangeHeroPage = defaultFetchChangeHeroPage,
+  loadCurrencies: typeof fetchCurrencyCache = fetchCurrencyCache
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const { settings, apiKeys } = asChangeHeroPluginParams(pluginParams)
   const { apiKey } = apiKeys
   let offset = 0
-  let { latestIsoDate } = settings
+  const { latestIsoDate } = settings
 
   if (typeof apiKey !== 'string') {
     return { settings: { latestIsoDate }, transactions: [] }
   }
 
   // Fetch currency cache for contract address lookups
-  await fetchCurrencyCache(apiKey, log)
+  const currencyCache = await loadCurrencies(apiKey, log)
 
   const standardTxs: StandardTx[] = []
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
 
+  // Results come newest first. The cursor only moves once the walk reaches
+  // the lookback window: a run that fails partway keeps its newer orders but
+  // leaves the older, unfetched ones for the next run to retry.
+  let newestIsoDate = latestIsoDate
+  let completed = false
   try {
     let done = false
     while (!done) {
       let oldestIsoDate = '999999999999999999999999999999999999'
       log(`Query offset: ${offset}`)
 
-      const params = {
-        id: '',
-        currency: '',
-        payoutAddress: '',
-        offset,
-        limit: LIMIT
-      }
-
-      const response = await retryFetch(API_URL, {
-        headers: { 'Content-Type': 'application/json', 'api-key': apiKey },
-        method: 'POST',
-        body: JSON.stringify({
-          method: 'getTransactions',
-          params
-        })
-      })
-
-      if (!response.ok) {
-        const text = await response.text()
-        log.error(text)
-        throw new Error(text)
-      }
-
-      const result = await response.json()
-
-      const txs = asChangeHeroResult(result).result
+      const txs = await fetchPage(apiKey, offset, log)
       if (txs.length === 0) {
         log(`Done at offset ${offset}`)
         break
       }
       for (const rawTx of txs) {
-        const standardTx = await processChangeHeroTx(rawTx, pluginParams)
+        const standardTx = makeChangeHeroTx(rawTx, currencyCache, log)
         standardTxs.push(standardTx)
 
-        if (standardTx.isoDate > latestIsoDate) {
-          latestIsoDate = standardTx.isoDate
+        if (standardTx.isoDate > newestIsoDate) {
+          newestIsoDate = standardTx.isoDate
         }
         if (standardTx.isoDate < oldestIsoDate) {
           oldestIsoDate = standardTx.isoDate
@@ -364,12 +403,13 @@ export async function queryChangeHero(
       log(`oldestIsoDate ${oldestIsoDate}`)
       offset += LIMIT
     }
+    completed = true
   } catch (e) {
-    log.error(String(e))
+    log.error(`Stopped at offset ${offset}, cursor kept: ${String(e)}`)
   }
   const out = {
     settings: {
-      latestIsoDate
+      latestIsoDate: completed ? newestIsoDate : latestIsoDate
     },
     transactions: standardTxs
   }
@@ -388,7 +428,6 @@ export async function processChangeHeroTx(
   rawTx: unknown,
   pluginParams: PluginParams
 ): Promise<StandardTx> {
-  const tx: ChangeHeroTx = asChangeHeroTx(rawTx)
   const { log } = pluginParams
 
   const { apiKeys } = asChangeHeroPluginParams(pluginParams)
@@ -396,7 +435,15 @@ export async function processChangeHeroTx(
     throw new Error('ChangeHero apiKey required for asset info lookup')
   }
   const currencyCache = await fetchCurrencyCache(apiKeys.apiKey, log)
+  return makeChangeHeroTx(rawTx, currencyCache, log)
+}
 
+export function makeChangeHeroTx(
+  rawTx: unknown,
+  currencyCache: Map<string, CurrencyInfo>,
+  log: ScopedLog
+): StandardTx {
+  const tx: ChangeHeroTx = asChangeHeroTx(rawTx)
   const isoDate = smartIsoDateFromTimestamp(tx.createdAt).isoDate
 
   // Get deposit asset info
@@ -404,7 +451,9 @@ export async function processChangeHeroTx(
     currencyCache,
     tx.chainFrom,
     tx.currencyFrom,
-    isoDate
+    isoDate,
+    tx.id,
+    log
   )
 
   // Get payout asset info
@@ -412,7 +461,9 @@ export async function processChangeHeroTx(
     currencyCache,
     tx.chainTo,
     tx.currencyTo,
-    isoDate
+    isoDate,
+    tx.id,
+    log
   )
 
   const standardTx: StandardTx = {

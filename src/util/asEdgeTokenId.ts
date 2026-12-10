@@ -17,6 +17,7 @@ export const tokenTypes: Record<string, TokenType> = {
   abstract: 'evm',
   algorand: 'simple',
   arbitrum: 'evm',
+  arc: 'evm',
   avalanche: 'evm',
   axelar: 'cosmos',
   base: 'evm',
