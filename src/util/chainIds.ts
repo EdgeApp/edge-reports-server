@@ -1,6 +1,7 @@
 export const EVM_CHAIN_IDS: Record<string, number> = {
   abstract: 2741,
   arbitrum: 42161,
+  arc: 5042,
   avalanche: 43114,
   base: 8453,
   binancesmartchain: 56,
@@ -13,6 +14,7 @@ export const EVM_CHAIN_IDS: Record<string, number> = {
   fantom: 250,
   filecoinfevm: 314,
   hyperevm: 999,
+  monad: 143,
   optimism: 10,
   opbnb: 204,
   polygon: 137,
