@@ -374,11 +374,15 @@ async function querySideshiftAccount(
           latestIsoDate = standardTx.isoDate
         }
       }
-      startTime = new Date(latestIsoDate).getTime()
+      const nextStartTime = new Date(latestIsoDate).getTime()
       log(`${account.affiliateId} latestIsoDate ${latestIsoDate}`)
-      if (endTime > now) {
+      // `since` is inclusive, so a caught-up account keeps returning the order
+      // at its cursor. A page with nothing newer than the cursor means there
+      // is nothing left to fetch.
+      if (endTime > now || nextStartTime <= startTime) {
         break
       }
+      startTime = nextStartTime
       retry = 0
     } catch (e) {
       log.error(String(e))

@@ -316,3 +316,41 @@ describe('querySideshift dual-account merge', function() {
     )
   })
 })
+
+describe('querySideshift caught-up account', function() {
+  it('stops when the newest order is more than a time block old', async function() {
+    // The live API treats `since` as inclusive, so once no newer order exists
+    // every request returns the order at the cursor again.
+    const orders: RawOrder[] = [
+      { orderId: 'o1', isoDate: '2025-06-01T00:00:00.000Z' },
+      { orderId: 'o2', isoDate: '2025-06-02T00:00:00.000Z' }
+    ]
+    let fetchCount = 0
+    const fetchOrders = async (
+      account: FakeAccount,
+      startTime: number
+    ): Promise<unknown[]> => {
+      fetchCount++
+      if (fetchCount > 10) throw new Error('query loop did not stop')
+      return orders.filter(
+        order => new Date(order.isoDate).getTime() >= startTime
+      )
+    }
+
+    const result = await querySideshift(
+      {
+        apiKeys: {
+          sideshiftAffiliateId: 'PRIMARY',
+          sideshiftAffiliateSecret: 'sprimary'
+        },
+        settings: { latestIsoDate: '2025-06-02T00:00:00.000Z' },
+        log: noopLog
+      },
+      fetchOrders,
+      processOrder
+    )
+
+    expect(fetchCount).to.equal(2)
+    expect(result.settings.latestIsoDate).to.equal('2025-06-02T00:00:00.000Z')
+  })
+})
