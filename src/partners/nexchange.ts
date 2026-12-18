@@ -171,6 +171,13 @@ export function parseApiDate(
   }
 }
 
+/** The network calls the plugin makes, so tests can replace them. */
+export interface NexchangeIo {
+  fetch: typeof retryFetch
+}
+
+const defaultNexchangeIo: NexchangeIo = { fetch: retryFetch }
+
 function truncateForError(text: string): string {
   return text.length > MAX_ERROR_TEXT_LENGTH
     ? `${text.slice(0, MAX_ERROR_TEXT_LENGTH)}…`
@@ -183,10 +190,10 @@ function truncateForError(text: string): string {
  * address fields that the audit-orders endpoint omits, which Edge needs to
  * populate chain plugin id and token id.
  */
-export async function fetchNexchangeCurrencyMap(): Promise<
-  NexchangeCurrencyInfoMap
-> {
-  const response = await retryFetch(CURRENCY_URL, { method: 'GET' })
+export async function fetchNexchangeCurrencyMap(
+  io: NexchangeIo = defaultNexchangeIo
+): Promise<NexchangeCurrencyInfoMap> {
+  const response = await io.fetch(CURRENCY_URL, { method: 'GET' })
   if (!response.ok) {
     const text = await response.text()
     throw new Error(
@@ -311,7 +318,8 @@ export function resolveNexchangeAsset(
 }
 
 export async function queryNexchange(
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  io: NexchangeIo = defaultNexchangeIo
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const { settings, apiKeys } = asStandardPluginParams(pluginParams)
@@ -334,7 +342,7 @@ export async function queryNexchange(
     // audit-orders endpoint omits, so it is required for chain/token
     // enrichment.  Fetch it up front; a failure aborts the run (saving
     // nothing) rather than persisting a batch of unenriched transactions.
-    const currencyMap = await fetchNexchangeCurrencyMap()
+    const currencyMap = await fetchNexchangeCurrencyMap(io)
 
     for (; page < MAX_PAGES; page++) {
       const params: string[] = [
@@ -349,7 +357,7 @@ export async function queryNexchange(
       }
 
       const url = `${BASE_URL}/audits/edge/orders?${params.join('&')}`
-      const response = await retryFetch(url, { headers, method: 'GET' })
+      const response = await io.fetch(url, { headers, method: 'GET' })
       if (!response.ok) {
         const text = await response.text()
         throw new Error(
