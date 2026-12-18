@@ -26,6 +26,7 @@
     "start.destroyPartition": "node -r sucrase/register src/bin/destroyPartition.ts",
     "stats": "node -r sucrase/register src/bin/partitionStats.ts",
     "backfillChainIds": "node -r sucrase/register src/bin/backfillChainIds.ts",
+    "correctOrders": "node -r sucrase/register src/bin/correctOrders.ts",
     "test": "mocha -r sucrase/register 'test/**/*.test.ts'",
     "nettest": "mocha --config .nettest.mocharc.json",
     "demo": "parcel serve src/demo/index.html",
