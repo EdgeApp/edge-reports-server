@@ -3,6 +3,7 @@ import { describe, it } from 'mocha'
 
 import { processMayaTx, processThorchainTx } from '../src/partners/thorchain'
 import { PluginParams, ScopedLog } from '../src/types'
+import { mayaPayoutActions, proofActions } from './mayaMidgardFixtures'
 
 const log: ScopedLog = Object.assign(() => undefined, {
   warn: () => undefined,
@@ -153,5 +154,19 @@ describe('Midgard asset token ids', () => {
       'ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7'
     )
     expect(tx?.payoutTokenId).equals('dac17f958d2ee523a2206206994597c13d831ec7')
+  })
+})
+
+describe('processMayaTx on captured Midgard replies', () => {
+  it('reads the proof order at 44,755.14 CACAO', () => {
+    const tx = processMayaTx(proofActions, params)
+    expect(tx?.depositAmount).to.equal(44755.1427703787)
+    expect(tx?.payoutAmount).to.equal(0.07012515)
+  })
+
+  it('reads a MAYA payout at 4 decimals with the maya token id', () => {
+    const tx = processMayaTx(mayaPayoutActions, params)
+    expect(tx?.payoutAmount).to.equal(2.3664)
+    expect(tx?.payoutTokenId).to.equal('maya')
   })
 })
