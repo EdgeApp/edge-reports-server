@@ -88,8 +88,11 @@ const GODEX_NETWORK_TO_PLUGINID: ChainNameToPluginIdMapping = {
   ZKSYNC: 'zksync'
 }
 
-// Fallback for tokens that were delisted from Godex API but have historical transactions
+// Fallback for tokens that have orders but are missing from the Godex coins API
 const DELISTED_TOKENS: Record<string, GodexAssetInfo> = {
+  'PYUSD:ETH': {
+    contractAddress: '0x6c3ea9036406852006290770bedfcaba0e23a0e8'
+  },
   'TNSR:SOL': { contractAddress: 'TNSRxcUxoT9xBG3de7PiJyTDYu7kskLqcpddxnEJAS6' }
 }
 
@@ -113,18 +116,29 @@ interface GodexAssetInfo {
   chainId?: number
 }
 
-let godexCoinsCache: Map<string, GodexAssetInfo> | null = null
-let godexCoinsCacheTimestamp = 0
+/** The network calls the plugin makes, so tests can replace them. */
+export interface GodexIo {
+  fetch: typeof retryFetch
+}
+
+const defaultGodexIo: GodexIo = { fetch: retryFetch }
+
+interface GodexCoinsCache {
+  cache: Map<string, GodexAssetInfo>
+  timestamp: number
+}
+
+// One coins cache per io, so a test's fake catalog never leaks into another
+const godexCoinsCaches = new WeakMap<GodexIo, GodexCoinsCache>()
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 async function getGodexCoinsCache(
+  io: GodexIo,
   log: ScopedLog
 ): Promise<Map<string, GodexAssetInfo>> {
-  if (
-    godexCoinsCache != null &&
-    Date.now() - godexCoinsCacheTimestamp < CACHE_TTL_MS
-  ) {
-    return godexCoinsCache
+  const cached = godexCoinsCaches.get(io)
+  if (cached != null && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.cache
   }
 
   const cache = new Map<string, GodexAssetInfo>()
@@ -136,7 +150,7 @@ async function getGodexCoinsCache(
 
   try {
     const url = 'https://api.godex.io/api/v1/coins'
-    const result = await retryFetch(url, { method: 'GET' })
+    const result = await io.fetch(url, { method: 'GET' })
     if (!result.ok) {
       const text = await result.text()
       throw new Error(`Failed to fetch Godex coins: ${text}`)
@@ -158,8 +172,7 @@ async function getGodexCoinsCache(
       }
     }
     log(`Coins cache loaded: ${cache.size} entries`)
-    godexCoinsCache = cache
-    godexCoinsCacheTimestamp = Date.now()
+    godexCoinsCaches.set(io, { cache, timestamp: Date.now() })
     return cache
   } catch (e) {
     log.error(`Error loading coins cache: ${String(e)}`)
@@ -173,41 +186,51 @@ interface GodexEdgeAssetInfo {
   tokenId: EdgeTokenId | undefined
 }
 
+// An asset with no chain or token ids
+const NO_ASSET: GodexEdgeAssetInfo = {
+  pluginId: undefined,
+  evmChainId: undefined,
+  tokenId: undefined
+}
+
+/**
+ * Get Edge asset info from a Godex currency and network code. An asset the
+ * plugin cannot resolve logs a warning and comes back empty, so the order is
+ * still recorded and the rest of the run continues.
+ */
 async function getGodexEdgeAssetInfo(
   currencyCode: string,
   networkCode: string | undefined,
   isoDate: string,
+  orderId: string,
+  io: GodexIo,
   log: ScopedLog
 ): Promise<GodexEdgeAssetInfo> {
-  const result: GodexEdgeAssetInfo = {
-    pluginId: undefined,
-    evmChainId: undefined,
-    tokenId: undefined
+  const unresolved = (reason: string): GodexEdgeAssetInfo => {
+    log.warn(`Godex: ${reason} for ${orderId}`)
+    return NO_ASSET
   }
 
   if (networkCode == null) {
-    // Only throw for transactions on or after the date when Godex started providing network codes
-    if (isoDate >= GODEX_NETWORK_CODE_START_DATE) {
-      throw new Error(`Godex: Missing network code for ${currencyCode}`)
-    }
     // Older transactions without network codes cannot be backfilled
-    return result
+    if (isoDate < GODEX_NETWORK_CODE_START_DATE) return NO_ASSET
+    return unresolved(`missing network code for ${currencyCode}`)
   }
 
   // Get pluginId from network code
   const pluginId = GODEX_NETWORK_TO_PLUGINID[networkCode]
   if (pluginId == null) {
-    throw new Error(
-      `Godex: Unknown network code '${networkCode}' for ${currencyCode}`
+    return unresolved(
+      `unknown network code '${networkCode}' for ${currencyCode}`
     )
   }
-  result.pluginId = pluginId
+  const result: GodexEdgeAssetInfo = { ...NO_ASSET, pluginId }
 
   // Get evmChainId if applicable
   result.evmChainId = EVM_CHAIN_IDS[pluginId]
 
   // Get contract address from cache
-  const cache = await getGodexCoinsCache(log)
+  const cache = await getGodexCoinsCache(io, log)
   const key = `${currencyCode}:${networkCode}`
   const assetInfo = cache.get(key)
 
@@ -218,8 +241,8 @@ async function getGodexEdgeAssetInfo(
       result.tokenId = null
       return result
     }
-    throw new Error(
-      `Godex: Unknown currency code '${currencyCode}' for ${networkCode}`
+    return unresolved(
+      `unknown currency code '${currencyCode}' for ${networkCode}`
     )
   }
 
@@ -230,8 +253,13 @@ async function getGodexEdgeAssetInfo(
   // For native assets (no contract address), tokenId is null
   // For tokens, use createTokenId
   if (contractAddress != null && contractAddress !== '') {
-    // createTokenId will throw if token not supported on this chain
-    result.tokenId = createTokenId(tokenType, currencyCode, contractAddress)
+    try {
+      result.tokenId = createTokenId(tokenType, currencyCode, contractAddress)
+    } catch (e) {
+      return unresolved(
+        `no tokenId for ${currencyCode} on ${networkCode}: ${String(e)}`
+      )
+    }
   } else {
     // Native asset, tokenId is null
     result.tokenId = null
@@ -286,7 +314,8 @@ const statusMap: { [key in GodexStatus]: Status } = {
 }
 
 export async function queryGodex(
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  io: GodexIo = defaultGodexIo
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const { settings, apiKeys } = asGodexPluginParams(pluginParams)
@@ -314,12 +343,12 @@ export async function queryGodex(
         'public-key': apiKey
       }
 
-      const result = await retryFetch(url, { method: 'GET', headers: headers })
+      const result = await io.fetch(url, { method: 'GET', headers: headers })
       const resultJSON = await result.json()
       const txs = asGodexResult(resultJSON)
 
       for (const rawTx of txs) {
-        const standardTx = await processGodexTx(rawTx, pluginParams)
+        const standardTx = await processGodexTx(rawTx, pluginParams, io)
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate
@@ -358,14 +387,33 @@ export const godex: PartnerPlugin = {
   pluginId: 'godex'
 }
 
+/**
+ * Parse Godex's created_at, which older orders send as unix seconds and newer
+ * orders as an ISO string. A string without a timezone is UTC. Anything else
+ * throws, so a run never stores a guessed date.
+ */
+export function parseGodexDate(
+  createdAt: string
+): { isoDate: string; timestamp: number } {
+  if (/^\d+$/.test(createdAt)) {
+    return smartIsoDateFromTimestamp(Number(createdAt))
+  }
+  const hasTimezone = /(Z|[+-]\d{2}:\d{2})$/.test(createdAt)
+  const date = new Date(hasTimezone ? createdAt : `${createdAt}Z`)
+  if (isNaN(date.getTime())) {
+    throw new Error(`Godex: unparseable created_at '${createdAt}'`)
+  }
+  return { isoDate: date.toISOString(), timestamp: date.getTime() / 1000 }
+}
+
 export async function processGodexTx(
   rawTx: unknown,
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  io: GodexIo = defaultGodexIo
 ): Promise<StandardTx> {
   const { log } = pluginParams
   const tx: GodexTx = asGodexTx(rawTx)
-  const ts = parseInt(tx.created_at)
-  const { isoDate, timestamp } = smartIsoDateFromTimestamp(ts)
+  const { isoDate, timestamp } = parseGodexDate(tx.created_at)
 
   // Extract network codes from tx
   const networkFromCode = tx.network_from_code
@@ -377,6 +425,8 @@ export async function processGodexTx(
     depositCurrency,
     networkFromCode,
     isoDate,
+    tx.transaction_id,
+    io,
     log
   )
 
@@ -386,6 +436,8 @@ export async function processGodexTx(
     payoutCurrency,
     networkToCode,
     isoDate,
+    tx.transaction_id,
+    io,
     log
   )
 

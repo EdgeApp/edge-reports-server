@@ -52,6 +52,7 @@ export const tokenTypes: Record<string, TokenType> = {
   hyperevm: 'evm',
   liberland: 'simple',
   litecoin: null,
+  mayachain: 'cosmos',
   monad: 'evm',
   monero: null,
   opbnb: 'evm',

@@ -41,6 +41,36 @@ const THORCHAIN_CHAIN_TO_PLUGINID: ChainNameToPluginIdMapping = {
   ZEC: 'zcash'
 }
 
+// The gas asset of each Midgard chain. A contract-less asset with this symbol
+// is the chain's native currency (tokenId null).
+const MIDGARD_GAS_ASSETS: Record<string, string> = {
+  ARB: 'ETH',
+  BASE: 'ETH',
+  BTC: 'BTC',
+  DASH: 'DASH',
+  ETH: 'ETH',
+  LTC: 'LTC',
+  DOGE: 'DOGE',
+  XRP: 'XRP',
+  BCH: 'BCH',
+  BSC: 'BNB',
+  BNB: 'BNB',
+  AVAX: 'AVAX',
+  TRON: 'TRX',
+  THOR: 'RUNE',
+  GAIA: 'ATOM',
+  KUJI: 'KUJI',
+  MAYA: 'CACAO',
+  ZEC: 'ZEC'
+}
+
+// Contract-less Midgard assets that are tokens on their chain, mapped to the
+// chain denom Edge uses as the token's contract address.
+const MIDGARD_NATIVE_DENOMS: Record<string, string> = {
+  'MAYA.MAYA': 'maya',
+  'THOR.TCY': 'tcy'
+}
+
 interface ParsedThorchainAsset {
   chain: string
   asset: string
@@ -60,7 +90,10 @@ function parseThorchainAsset(assetString: string): ParsedThorchainAsset {
 }
 
 /**
- * Get Edge asset info (pluginId, evmChainId, tokenId) from Thorchain asset string
+ * Get Edge asset info (pluginId, evmChainId, tokenId) from Thorchain asset string.
+ * The tokenId is undefined for a contract-less asset that is neither the
+ * chain's gas asset nor a known native denom, so it is never priced as the
+ * gas asset.
  */
 function getEdgeAssetInfo(
   assetString: string
@@ -68,7 +101,7 @@ function getEdgeAssetInfo(
   asset: string
   pluginId: string
   evmChainId: number | undefined
-  tokenId: EdgeTokenId
+  tokenId: EdgeTokenId | undefined
 } {
   const { chain, asset, contractAddress } = parseThorchainAsset(assetString)
 
@@ -79,7 +112,16 @@ function getEdgeAssetInfo(
 
   const evmChainId = EVM_CHAIN_IDS[pluginId]
   const tokenType = tokenTypes[pluginId]
-  const tokenId = createTokenId(tokenType, asset, contractAddress)
+  const nativeDenom = MIDGARD_NATIVE_DENOMS[`${chain}.${asset}`]
+  if (contractAddress == null && nativeDenom == null) {
+    const tokenId = asset === MIDGARD_GAS_ASSETS[chain] ? null : undefined
+    return { asset, pluginId, evmChainId, tokenId }
+  }
+  const tokenId = createTokenId(
+    tokenType,
+    asset,
+    contractAddress ?? nativeDenom
+  )
 
   return { asset, pluginId, evmChainId, tokenId }
 }
@@ -154,6 +196,28 @@ type ThorchainTx = ReturnType<typeof asThorchainTx>
 
 const LIMIT = 50
 const THORCHAIN_MULTIPLIER = 100000000
+
+// Midgard reports every coin amount in the asset's native base units. Most
+// assets use 1e8; the Maya native assets do not (CACAO has 10 decimals and
+// MAYA has 4, per the mayanode bank supply and Midgard's nativeDecimal).
+const MIDGARD_ASSET_MULTIPLIERS: Record<string, number> = {
+  'MAYA.CACAO': 10000000000,
+  'MAYA.MAYA': 10000
+}
+
+interface MidgardCoin {
+  amount: string
+  asset: string
+}
+
+/**
+ * Convert a Midgard coin amount from base units to display units.
+ */
+function midgardCoinAmount(coin: MidgardCoin): number {
+  const multiplier =
+    MIDGARD_ASSET_MULTIPLIERS[coin.asset] ?? THORCHAIN_MULTIPLIER
+  return Number(coin.amount) / multiplier
+}
 
 // Earliest date Edge had any THORChain affiliate volume. Used as the genesis
 // anchor on the very first run when no prior progress exists.
@@ -405,11 +469,10 @@ export function makeThorchainProcessTx(
         `${pluginId}: Unexpected ${txIn.coins.length} txIn.coins. Expected 1`
       )
     }
-    const depositAmount = txs.reduce((sum, txInternal) => {
-      const amount =
-        Number(txInternal.in[0].coins[0].amount) / THORCHAIN_MULTIPLIER
-      return sum + amount
-    }, 0)
+    const depositAmount = txs.reduce(
+      (sum, txInternal) => sum + midgardCoinAmount(txInternal.in[0].coins[0]),
+      0
+    )
 
     const timestampMs = div(tx.date, '1000000', 16)
     const { timestamp, isoDate } = smartIsoDateFromTimestamp(
@@ -461,7 +524,7 @@ export function makeThorchainProcessTx(
     const payoutAssetInfo = getEdgeAssetInfo(payoutAssetString)
 
     const payoutCurrency = payoutAssetInfo.asset
-    const payoutAmount = Number(txOut.coins[0].amount) / THORCHAIN_MULTIPLIER
+    const payoutAmount = midgardCoinAmount(txOut.coins[0])
 
     if (isRefund) {
       const reason = refund?.reason ?? 'unknown'
