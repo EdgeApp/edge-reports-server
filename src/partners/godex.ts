@@ -113,18 +113,29 @@ interface GodexAssetInfo {
   chainId?: number
 }
 
-let godexCoinsCache: Map<string, GodexAssetInfo> | null = null
-let godexCoinsCacheTimestamp = 0
+/** The network calls the plugin makes, so tests can replace them. */
+export interface GodexIo {
+  fetch: typeof retryFetch
+}
+
+const defaultGodexIo: GodexIo = { fetch: retryFetch }
+
+interface GodexCoinsCache {
+  cache: Map<string, GodexAssetInfo>
+  timestamp: number
+}
+
+// One coins cache per io, so a test's fake catalog never leaks into another
+const godexCoinsCaches = new WeakMap<GodexIo, GodexCoinsCache>()
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 async function getGodexCoinsCache(
+  io: GodexIo,
   log: ScopedLog
 ): Promise<Map<string, GodexAssetInfo>> {
-  if (
-    godexCoinsCache != null &&
-    Date.now() - godexCoinsCacheTimestamp < CACHE_TTL_MS
-  ) {
-    return godexCoinsCache
+  const cached = godexCoinsCaches.get(io)
+  if (cached != null && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.cache
   }
 
   const cache = new Map<string, GodexAssetInfo>()
@@ -136,7 +147,7 @@ async function getGodexCoinsCache(
 
   try {
     const url = 'https://api.godex.io/api/v1/coins'
-    const result = await retryFetch(url, { method: 'GET' })
+    const result = await io.fetch(url, { method: 'GET' })
     if (!result.ok) {
       const text = await result.text()
       throw new Error(`Failed to fetch Godex coins: ${text}`)
@@ -158,8 +169,7 @@ async function getGodexCoinsCache(
       }
     }
     log(`Coins cache loaded: ${cache.size} entries`)
-    godexCoinsCache = cache
-    godexCoinsCacheTimestamp = Date.now()
+    godexCoinsCaches.set(io, { cache, timestamp: Date.now() })
     return cache
   } catch (e) {
     log.error(`Error loading coins cache: ${String(e)}`)
@@ -177,6 +187,7 @@ async function getGodexEdgeAssetInfo(
   currencyCode: string,
   networkCode: string | undefined,
   isoDate: string,
+  io: GodexIo,
   log: ScopedLog
 ): Promise<GodexEdgeAssetInfo> {
   const result: GodexEdgeAssetInfo = {
@@ -207,7 +218,7 @@ async function getGodexEdgeAssetInfo(
   result.evmChainId = EVM_CHAIN_IDS[pluginId]
 
   // Get contract address from cache
-  const cache = await getGodexCoinsCache(log)
+  const cache = await getGodexCoinsCache(io, log)
   const key = `${currencyCode}:${networkCode}`
   const assetInfo = cache.get(key)
 
@@ -286,7 +297,8 @@ const statusMap: { [key in GodexStatus]: Status } = {
 }
 
 export async function queryGodex(
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  io: GodexIo = defaultGodexIo
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const { settings, apiKeys } = asGodexPluginParams(pluginParams)
@@ -314,12 +326,12 @@ export async function queryGodex(
         'public-key': apiKey
       }
 
-      const result = await retryFetch(url, { method: 'GET', headers: headers })
+      const result = await io.fetch(url, { method: 'GET', headers: headers })
       const resultJSON = await result.json()
       const txs = asGodexResult(resultJSON)
 
       for (const rawTx of txs) {
-        const standardTx = await processGodexTx(rawTx, pluginParams)
+        const standardTx = await processGodexTx(rawTx, pluginParams, io)
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate
@@ -379,7 +391,8 @@ export function parseGodexDate(
 
 export async function processGodexTx(
   rawTx: unknown,
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  io: GodexIo = defaultGodexIo
 ): Promise<StandardTx> {
   const { log } = pluginParams
   const tx: GodexTx = asGodexTx(rawTx)
@@ -395,6 +408,7 @@ export async function processGodexTx(
     depositCurrency,
     networkFromCode,
     isoDate,
+    io,
     log
   )
 
@@ -404,6 +418,7 @@ export async function processGodexTx(
     payoutCurrency,
     networkToCode,
     isoDate,
+    io,
     log
   )
 
