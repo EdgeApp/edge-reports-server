@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- added: Slack alerts for failed or silent partner ingestion
 - added: CI job that runs the mocha test suite on every pull request
 - added: Add Revolut fiat payment provider
 - added: Add Swapter reporting
