@@ -41,6 +41,36 @@ const THORCHAIN_CHAIN_TO_PLUGINID: ChainNameToPluginIdMapping = {
   ZEC: 'zcash'
 }
 
+// The gas asset of each Midgard chain. A contract-less asset with this symbol
+// is the chain's native currency (tokenId null).
+const MIDGARD_GAS_ASSETS: Record<string, string> = {
+  ARB: 'ETH',
+  BASE: 'ETH',
+  BTC: 'BTC',
+  DASH: 'DASH',
+  ETH: 'ETH',
+  LTC: 'LTC',
+  DOGE: 'DOGE',
+  XRP: 'XRP',
+  BCH: 'BCH',
+  BSC: 'BNB',
+  BNB: 'BNB',
+  AVAX: 'AVAX',
+  TRON: 'TRX',
+  THOR: 'RUNE',
+  GAIA: 'ATOM',
+  KUJI: 'KUJI',
+  MAYA: 'CACAO',
+  ZEC: 'ZEC'
+}
+
+// Contract-less Midgard assets that are tokens on their chain, mapped to the
+// chain denom Edge uses as the token's contract address.
+const MIDGARD_NATIVE_DENOMS: Record<string, string> = {
+  'MAYA.MAYA': 'maya',
+  'THOR.TCY': 'tcy'
+}
+
 interface ParsedThorchainAsset {
   chain: string
   asset: string
@@ -60,7 +90,10 @@ function parseThorchainAsset(assetString: string): ParsedThorchainAsset {
 }
 
 /**
- * Get Edge asset info (pluginId, evmChainId, tokenId) from Thorchain asset string
+ * Get Edge asset info (pluginId, evmChainId, tokenId) from Thorchain asset string.
+ * The tokenId is undefined for a contract-less asset that is neither the
+ * chain's gas asset nor a known native denom, so it is never priced as the
+ * gas asset.
  */
 function getEdgeAssetInfo(
   assetString: string
@@ -68,7 +101,7 @@ function getEdgeAssetInfo(
   asset: string
   pluginId: string
   evmChainId: number | undefined
-  tokenId: EdgeTokenId
+  tokenId: EdgeTokenId | undefined
 } {
   const { chain, asset, contractAddress } = parseThorchainAsset(assetString)
 
@@ -79,7 +112,16 @@ function getEdgeAssetInfo(
 
   const evmChainId = EVM_CHAIN_IDS[pluginId]
   const tokenType = tokenTypes[pluginId]
-  const tokenId = createTokenId(tokenType, asset, contractAddress)
+  const nativeDenom = MIDGARD_NATIVE_DENOMS[`${chain}.${asset}`]
+  if (contractAddress == null && nativeDenom == null) {
+    const tokenId = asset === MIDGARD_GAS_ASSETS[chain] ? null : undefined
+    return { asset, pluginId, evmChainId, tokenId }
+  }
+  const tokenId = createTokenId(
+    tokenType,
+    asset,
+    contractAddress ?? nativeDenom
+  )
 
   return { asset, pluginId, evmChainId, tokenId }
 }

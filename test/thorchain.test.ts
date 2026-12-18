@@ -103,3 +103,55 @@ describe('processThorchainTx amounts', () => {
     expect(tx?.depositAmount).equals(1.5)
   })
 })
+
+describe('Midgard asset token ids', () => {
+  const swapTo = (
+    process: typeof processMayaTx,
+    outAsset: string
+  ): ReturnType<typeof processMayaTx> =>
+    process(
+      makeAction(
+        { amount: '13011', asset: 'BTC.BTC' },
+        { amount: '23664', asset: outAsset },
+        ['BTC.BTC', outAsset]
+      ),
+      params
+    )
+
+  it('maps MAYA.MAYA to the maya token', () => {
+    const tx = swapTo(processMayaTx, 'MAYA.MAYA')
+    expect(tx?.payoutChainPluginId).equals('mayachain')
+    expect(tx?.payoutTokenId).equals('maya')
+  })
+
+  it('maps THOR.TCY to the tcy token', () => {
+    const tx = swapTo(processThorchainTx, 'THOR.TCY')
+    expect(tx?.payoutChainPluginId).equals('thorchainrune')
+    expect(tx?.payoutTokenId).equals('tcy')
+  })
+
+  it('keeps gas assets native', () => {
+    expect(swapTo(processMayaTx, 'MAYA.CACAO')?.payoutTokenId).equals(null)
+    expect(swapTo(processThorchainTx, 'THOR.RUNE')?.payoutTokenId).equals(null)
+    expect(swapTo(processThorchainTx, 'GAIA.ATOM')?.payoutTokenId).equals(null)
+    expect(swapTo(processThorchainTx, 'ARB.ETH')?.payoutTokenId).equals(null)
+    expect(swapTo(processThorchainTx, 'BTC.BTC')?.depositTokenId).equals(null)
+  })
+
+  it('leaves an unknown contract-less asset unresolved', () => {
+    const usk = swapTo(processMayaTx, 'KUJI.USK')
+    expect(usk?.payoutChainPluginId).equals('kujira')
+    expect(usk?.payoutTokenId).equals(undefined)
+    expect(swapTo(processThorchainTx, 'THOR.RUJI')?.payoutTokenId).equals(
+      undefined
+    )
+  })
+
+  it('still reads contract tokens from the asset string', () => {
+    const tx = swapTo(
+      processThorchainTx,
+      'ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7'
+    )
+    expect(tx?.payoutTokenId).equals('dac17f958d2ee523a2206206994597c13d831ec7')
+  })
+})
