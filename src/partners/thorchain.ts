@@ -155,6 +155,28 @@ type ThorchainTx = ReturnType<typeof asThorchainTx>
 const LIMIT = 50
 const THORCHAIN_MULTIPLIER = 100000000
 
+// Midgard reports every coin amount in the asset's native base units. Most
+// assets use 1e8; the Maya native assets do not (CACAO has 10 decimals and
+// MAYA has 4, per the mayanode bank supply and Midgard's nativeDecimal).
+const MIDGARD_ASSET_MULTIPLIERS: Record<string, number> = {
+  'MAYA.CACAO': 10000000000,
+  'MAYA.MAYA': 10000
+}
+
+interface MidgardCoin {
+  amount: string
+  asset: string
+}
+
+/**
+ * Convert a Midgard coin amount from base units to display units.
+ */
+function midgardCoinAmount(coin: MidgardCoin): number {
+  const multiplier =
+    MIDGARD_ASSET_MULTIPLIERS[coin.asset] ?? THORCHAIN_MULTIPLIER
+  return Number(coin.amount) / multiplier
+}
+
 // Earliest date Edge had any THORChain affiliate volume. Used as the genesis
 // anchor on the very first run when no prior progress exists.
 const GENESIS_ISO = '2022-01-01T00:00:00.000Z'
@@ -405,11 +427,10 @@ export function makeThorchainProcessTx(
         `${pluginId}: Unexpected ${txIn.coins.length} txIn.coins. Expected 1`
       )
     }
-    const depositAmount = txs.reduce((sum, txInternal) => {
-      const amount =
-        Number(txInternal.in[0].coins[0].amount) / THORCHAIN_MULTIPLIER
-      return sum + amount
-    }, 0)
+    const depositAmount = txs.reduce(
+      (sum, txInternal) => sum + midgardCoinAmount(txInternal.in[0].coins[0]),
+      0
+    )
 
     const timestampMs = div(tx.date, '1000000', 16)
     const { timestamp, isoDate } = smartIsoDateFromTimestamp(
@@ -461,7 +482,7 @@ export function makeThorchainProcessTx(
     const payoutAssetInfo = getEdgeAssetInfo(payoutAssetString)
 
     const payoutCurrency = payoutAssetInfo.asset
-    const payoutAmount = Number(txOut.coins[0].amount) / THORCHAIN_MULTIPLIER
+    const payoutAmount = midgardCoinAmount(txOut.coins[0])
 
     if (isRefund) {
       const reason = refund?.reason ?? 'unknown'
