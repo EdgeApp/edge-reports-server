@@ -2,7 +2,12 @@ import { expect } from 'chai'
 import { describe, it } from 'mocha'
 import { Response } from 'node-fetch'
 
-import { GodexIo, parseGodexDate, queryGodex } from '../src/partners/godex'
+import {
+  GodexIo,
+  parseGodexDate,
+  processGodexTx,
+  queryGodex
+} from '../src/partners/godex'
 import { PluginParams, ScopedLog } from '../src/types'
 
 const makeParams = (
@@ -135,5 +140,61 @@ describe('queryGodex', () => {
       error = e
     }
     expect(String(error)).contains("Godex: unparseable created_at 'not a date'")
+  })
+})
+
+describe('Godex asset resolution', () => {
+  it('maps PYUSD on Ethereum when the coins API omits it', async () => {
+    const params = makeParams('2026-10-20T00:00:00.000Z')
+    const tx = await processGodexTx(
+      makeOrder('c6ad8deb46b713', '2026-10-21T15:48:04.000000Z', {
+        coin_to: 'PYUSD'
+      }),
+      params,
+      makeIo([])
+    )
+    expect(tx.payoutChainPluginId).equals('ethereum')
+    expect(tx.payoutEvmChainId).equals(1)
+    expect(tx.payoutTokenId).equals('6c3ea9036406852006290770bedfcaba0e23a0e8')
+    expect(params.warnings).deep.equals([])
+  })
+
+  it('keeps an order on an unknown network with a warning', async () => {
+    const params = makeParams('2026-10-20T00:00:00.000Z')
+    const io = makeIo([
+      makeOrder('unknown-net', '2026-10-21T15:48:04.000000Z', {
+        network_to_code: 'NEWCHAIN'
+      }),
+      makeOrder('next', '2026-10-21T15:00:00.000000Z')
+    ])
+    const result = await queryGodex(params, io)
+    expect(result.transactions.map(tx => tx.orderId)).deep.equals([
+      'unknown-net',
+      'next'
+    ])
+    const [unknown] = result.transactions
+    expect(unknown.payoutChainPluginId).equals(undefined)
+    expect(unknown.payoutTokenId).equals(undefined)
+    expect(unknown.depositChainPluginId).equals('bitcoin')
+    expect(params.warnings).deep.equals([
+      "Godex: unknown network code 'NEWCHAIN' for USDT for unknown-net"
+    ])
+  })
+
+  it('leaves no partial ids for an unknown currency', async () => {
+    const params = makeParams('2026-10-20T00:00:00.000Z')
+    const tx = await processGodexTx(
+      makeOrder('unknown-coin', '2026-10-21T15:48:04.000000Z', {
+        coin_to: 'NEWCOIN'
+      }),
+      params,
+      makeIo([])
+    )
+    expect(tx.payoutChainPluginId).equals(undefined)
+    expect(tx.payoutEvmChainId).equals(undefined)
+    expect(tx.payoutTokenId).equals(undefined)
+    expect(params.warnings).deep.equals([
+      "Godex: unknown currency code 'NEWCOIN' for ETH for unknown-coin"
+    ])
   })
 })

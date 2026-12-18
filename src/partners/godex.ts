@@ -88,8 +88,11 @@ const GODEX_NETWORK_TO_PLUGINID: ChainNameToPluginIdMapping = {
   ZKSYNC: 'zksync'
 }
 
-// Fallback for tokens that were delisted from Godex API but have historical transactions
+// Fallback for tokens that have orders but are missing from the Godex coins API
 const DELISTED_TOKENS: Record<string, GodexAssetInfo> = {
+  'PYUSD:ETH': {
+    contractAddress: '0x6c3ea9036406852006290770bedfcaba0e23a0e8'
+  },
   'TNSR:SOL': { contractAddress: 'TNSRxcUxoT9xBG3de7PiJyTDYu7kskLqcpddxnEJAS6' }
 }
 
@@ -183,36 +186,45 @@ interface GodexEdgeAssetInfo {
   tokenId: EdgeTokenId | undefined
 }
 
+// An asset with no chain or token ids
+const NO_ASSET: GodexEdgeAssetInfo = {
+  pluginId: undefined,
+  evmChainId: undefined,
+  tokenId: undefined
+}
+
+/**
+ * Get Edge asset info from a Godex currency and network code. An asset the
+ * plugin cannot resolve logs a warning and comes back empty, so the order is
+ * still recorded and the rest of the run continues.
+ */
 async function getGodexEdgeAssetInfo(
   currencyCode: string,
   networkCode: string | undefined,
   isoDate: string,
+  orderId: string,
   io: GodexIo,
   log: ScopedLog
 ): Promise<GodexEdgeAssetInfo> {
-  const result: GodexEdgeAssetInfo = {
-    pluginId: undefined,
-    evmChainId: undefined,
-    tokenId: undefined
+  const unresolved = (reason: string): GodexEdgeAssetInfo => {
+    log.warn(`Godex: ${reason} for ${orderId}`)
+    return NO_ASSET
   }
 
   if (networkCode == null) {
-    // Only throw for transactions on or after the date when Godex started providing network codes
-    if (isoDate >= GODEX_NETWORK_CODE_START_DATE) {
-      throw new Error(`Godex: Missing network code for ${currencyCode}`)
-    }
     // Older transactions without network codes cannot be backfilled
-    return result
+    if (isoDate < GODEX_NETWORK_CODE_START_DATE) return NO_ASSET
+    return unresolved(`missing network code for ${currencyCode}`)
   }
 
   // Get pluginId from network code
   const pluginId = GODEX_NETWORK_TO_PLUGINID[networkCode]
   if (pluginId == null) {
-    throw new Error(
-      `Godex: Unknown network code '${networkCode}' for ${currencyCode}`
+    return unresolved(
+      `unknown network code '${networkCode}' for ${currencyCode}`
     )
   }
-  result.pluginId = pluginId
+  const result: GodexEdgeAssetInfo = { ...NO_ASSET, pluginId }
 
   // Get evmChainId if applicable
   result.evmChainId = EVM_CHAIN_IDS[pluginId]
@@ -229,8 +241,8 @@ async function getGodexEdgeAssetInfo(
       result.tokenId = null
       return result
     }
-    throw new Error(
-      `Godex: Unknown currency code '${currencyCode}' for ${networkCode}`
+    return unresolved(
+      `unknown currency code '${currencyCode}' for ${networkCode}`
     )
   }
 
@@ -241,8 +253,13 @@ async function getGodexEdgeAssetInfo(
   // For native assets (no contract address), tokenId is null
   // For tokens, use createTokenId
   if (contractAddress != null && contractAddress !== '') {
-    // createTokenId will throw if token not supported on this chain
-    result.tokenId = createTokenId(tokenType, currencyCode, contractAddress)
+    try {
+      result.tokenId = createTokenId(tokenType, currencyCode, contractAddress)
+    } catch (e) {
+      return unresolved(
+        `no tokenId for ${currencyCode} on ${networkCode}: ${String(e)}`
+      )
+    }
   } else {
     // Native asset, tokenId is null
     result.tokenId = null
@@ -408,6 +425,7 @@ export async function processGodexTx(
     depositCurrency,
     networkFromCode,
     isoDate,
+    tx.transaction_id,
     io,
     log
   )
@@ -418,6 +436,7 @@ export async function processGodexTx(
     payoutCurrency,
     networkToCode,
     isoDate,
+    tx.transaction_id,
     io,
     log
   )
