@@ -1,11 +1,13 @@
 import { assert, expect } from 'chai'
 import { describe, it } from 'mocha'
+import fetch from 'node-fetch'
 
 import {
   createQuarterBuckets,
   movingAveDataSort,
   sevenDayDataMerge
 } from '../src/demo/clientUtil'
+import { redactError, redactSecrets } from '../src/util'
 import { fixtures } from './utilFixtures.js'
 
 // add case with 1, 2, 3, 4 month bucket
@@ -51,4 +53,36 @@ describe('sevenDayDataMerge', () => {
       assert.deepEqual(actualResult, expectedOutput)
     })
   }
+})
+
+describe('redactSecrets', () => {
+  it('keeps only the host of a URL with a key in its path or query', () => {
+    expect(
+      redactSecrets(
+        'request to https://a.io/v1?apiKey=k1 failed; http://b.io/key/k2 too'
+      )
+    ).to.equal('request to <url a.io> failed; <url b.io> too')
+  })
+
+  it('hides all of a URL with userinfo', () => {
+    expect(redactSecrets('connect http://admin:pa/ss@couch.io/db')).to.equal(
+      'connect <url>'
+    )
+  })
+
+  it('hides a header value that node-fetch refuses', async () => {
+    const error = await fetch('http://127.0.0.1:1', {
+      headers: { Authorization: 'Bearer key1\nkey2' }
+    }).catch((e: unknown) => String(e))
+    expect(error).to.include('key1')
+    expect(redactSecrets(String(error))).to.equal(
+      '<redacted> is not a legal HTTP header value'
+    )
+  })
+})
+
+describe('redactError', () => {
+  it('caps a long error', () => {
+    expect(redactError('x'.repeat(1000))).to.have.length(303)
+  })
 })

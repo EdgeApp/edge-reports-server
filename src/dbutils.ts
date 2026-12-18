@@ -25,12 +25,13 @@ export const asDbReq = asObject({
 
 export type DbReq = ReturnType<typeof asDbReq>
 
+/** Stores the documents in batches and returns the ids Couch refused. */
 export const pagination = async <T>(
   txArray: any[],
   partition: nano.DocumentScope<T>,
   log: ScopedLog
-): Promise<void> => {
-  let numErrors = 0
+): Promise<string[]> => {
+  const refusedIds: string[] = []
   for (let offset = 0; offset < txArray.length; offset += BATCH_ADVANCE) {
     let advance = BATCH_ADVANCE
     if (offset + BATCH_ADVANCE > txArray.length) {
@@ -49,11 +50,12 @@ export const pagination = async <T>(
         log.error(
           `[pagination] There was an error in the batch ${doc.error}.  id: ${doc.id}. revision: ${doc.rev}`
         )
-        numErrors++
+        refusedIds.push(doc.id)
       }
     }
   }
-  log(`[pagination] total errors: ${numErrors}`)
+  log(`[pagination] total errors: ${refusedIds.length}`)
+  return refusedIds
 }
 
 export const cacheAnalytic = async (

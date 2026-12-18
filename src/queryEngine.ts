@@ -1,6 +1,7 @@
 import { Semaphore } from 'async-mutex'
 import nano from 'nano'
 
+import { IngestionMonitor, LOOP_KEY, QueryOutcome } from './alerts'
 import { config } from './config'
 import { pagination } from './dbutils'
 import { banxa } from './partners/banxa'
@@ -62,6 +63,7 @@ import {
   createScopedLog,
   datelog,
   promiseTimeout,
+  redactError,
   standardizeNames
 } from './util'
 import { planTxUpdate } from './util/updateTx'
@@ -120,95 +122,161 @@ const MAX_CONCURRENT_QUERIES = 3
 const BULK_FETCH_SIZE = 500
 const snooze: Function = async (ms: number) =>
   await new Promise((resolve: Function) => setTimeout(resolve, ms))
+const VOLUME_TIMEOUT_MS = 30 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+const volumeSemaphore = new Semaphore(2)
+/** Plugin ids already logged as missing, so that each is logged once. */
+const missingPluginIds = new Set<string>()
 
 const dbProgress = nanoDb.db.use('reports_progresscache')
+const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
+  'reports_transactions'
+)
+/** Gives up on a slow request, which also ends the query on the Couch side. */
+const dbVolume = nano({
+  url: config.couchDbFullpath,
+  requestDefaults: { timeout: VOLUME_TIMEOUT_MS }
+}).use<StandardTx>('reports_transactions')
 const dbApps = nanoDb.db.use('reports_apps')
 const dbSettings: nano.DocumentScope<unknown> = nanoDb.db.use(
   'reports_settings'
 )
 
-export async function queryEngine(): Promise<void> {
+/** Runs query loops forever, reporting to the monitor. */
+export async function queryEngine(monitor: IngestionMonitor): Promise<void> {
   while (true) {
-    datelog('Starting query loop...')
-    let disablePartnerQuery: DisablePartnerQuery = {
-      plugins: {},
-      appPartners: {}
-    }
-    try {
-      const disablePartnerQueryDoc = await dbSettings.get('disablePartnerQuery')
-      if (disablePartnerQueryDoc != null) {
-        disablePartnerQuery = asDisablePartnerQuery(disablePartnerQueryDoc)
-      }
-    } catch (e) {
-      datelog('Error getting disablePartnerQuery', e)
-    }
-    // get the contents of all reports_apps docs
-    const query = {
-      selector: {
-        appId: { $exists: true }
-      },
-      limit: 1000000
-    }
-    const rawApps = await dbApps.find(query)
-    const apps = asApps(rawApps.docs)
-    // loop over every app
-    for (const app of apps) {
-      const semaphore = new Semaphore(MAX_CONCURRENT_QUERIES)
-      if (config.soloAppIds != null && !config.soloAppIds.includes(app.appId)) {
-        continue
-      }
-      let partnerStatus: string[] = []
-      const runPlugins: RunPluginParams[] = []
-      let remainingPlugins: RunPluginParams[] = []
-      // loop over every pluginId that app uses
-      for (const partnerId in app.partnerIds) {
-        const pluginId = app.partnerIds[partnerId].pluginId ?? partnerId
-        if (config.soloPartnerIds?.includes(partnerId) !== true) {
-          if (disablePartnerQuery.plugins[pluginId]) {
-            continue
-          }
-          const appPartnerId = `${app.appId}_${partnerId}`
-          if (disablePartnerQuery.appPartners[appPartnerId]) {
-            continue
-          }
-          if (
-            config.soloPartnerIds != null &&
-            !config.soloPartnerIds.includes(partnerId)
-          ) {
-            continue
-          }
-        }
-        const runPluginParams: RunPluginParams = { app, partnerId, pluginId }
-        runPlugins.push(runPluginParams)
-        remainingPlugins.push(runPluginParams)
-      }
-      const promises: Array<Promise<void>> = []
-      for (const runPluginParams of runPlugins) {
-        await semaphore.acquire()
-        const promise = runPlugin(runPluginParams)
-          .then(status => {
-            partnerStatus = [...partnerStatus, status]
-          })
-          .finally(() => {
-            semaphore.release()
-            // remove the plugin from the remaining plugins
-            remainingPlugins = remainingPlugins.filter(
-              plugin => plugin !== runPluginParams
-            )
-            if (remainingPlugins.length > 0) {
-              datelog(
-                `REMAINING PLUGINS for ${app.appId}:`,
-                remainingPlugins.map(plugin => plugin.partnerId).join(', ')
-              )
-            }
-          })
-        promises.push(promise)
-      }
-      await Promise.all(promises)
-      datelog(partnerStatus.join('\n'))
-    }
-    datelog(`Snoozing for ${QUERY_FREQ_MS} milliseconds`)
+    await runMonitoredQueryLoop(monitor)
     await snooze(QUERY_FREQ_MS)
+  }
+}
+
+/**
+ * Runs one query loop and reports how it ended to the monitor. Never throws,
+ * so that a failure such as a Couch outage cannot end the process.
+ */
+export async function runMonitoredQueryLoop(
+  monitor: IngestionMonitor
+): Promise<void> {
+  monitor.onStart(LOOP_KEY)
+  const error = await runQueryLoop(monitor).then(
+    () => undefined,
+    (e: unknown) => String(e)
+  )
+  reportResult(monitor, LOOP_KEY, { error, skipped: false })
+}
+
+const reportResult = (
+  monitor: IngestionMonitor,
+  key: string,
+  outcome: QueryOutcome
+): void => {
+  const line = monitor.onQueryResult(key, outcome)
+  if (line != null) datelog(line)
+}
+
+/**
+ * Counts the partner's stored transactions in the week before the last day,
+ * up to `limit`, and reports the count to the monitor. Never throws.
+ */
+const checkVolume = async (
+  monitor: IngestionMonitor,
+  key: string,
+  limit: number
+): Promise<void> => {
+  const end = Date.now() - DAY_MS
+  const query = {
+    selector: {
+      isoDate: {
+        $gte: new Date(end - 7 * DAY_MS).toISOString(),
+        $lt: new Date(end).toISOString()
+      }
+    },
+    fields: ['_id'],
+    use_index: 'isodate-p',
+    limit
+  }
+  await volumeSemaphore.runExclusive(async () => {
+    try {
+      const result = await dbVolume.partitionedFind(key, query)
+      monitor.onVolume(key, result.docs.length)
+    } catch (e) {
+      datelog(`Volume check failed for ${key}: ${redactError(String(e))}`)
+      monitor.onVolumeError(key)
+    }
+  })
+}
+
+/** Queries every partner of every app once. */
+async function runQueryLoop(monitor: IngestionMonitor): Promise<void> {
+  let disablePartnerQuery: DisablePartnerQuery = {
+    plugins: {},
+    appPartners: {}
+  }
+  try {
+    const disablePartnerQueryDoc = await dbSettings.get('disablePartnerQuery')
+    if (disablePartnerQueryDoc != null) {
+      disablePartnerQuery = asDisablePartnerQuery(disablePartnerQueryDoc)
+    }
+  } catch (e) {
+    datelog('Error getting disablePartnerQuery', e)
+  }
+  // get the contents of all reports_apps docs
+  const query = {
+    selector: {
+      appId: { $exists: true }
+    },
+    limit: 1000000
+  }
+  const rawApps = await dbApps.find(query)
+  const apps = asApps(rawApps.docs)
+  // loop over every app
+  for (const app of apps) {
+    const semaphore = new Semaphore(MAX_CONCURRENT_QUERIES)
+    if (config.soloAppIds != null && !config.soloAppIds.includes(app.appId)) {
+      continue
+    }
+    const runPlugins: RunPluginParams[] = []
+    // loop over every pluginId that app uses
+    for (const partnerId in app.partnerIds) {
+      const pluginId = app.partnerIds[partnerId].pluginId ?? partnerId
+      if (config.soloPartnerIds?.includes(partnerId) !== true) {
+        if (disablePartnerQuery.plugins[pluginId]) {
+          continue
+        }
+        const appPartnerId = `${app.appId}_${partnerId}`
+        if (disablePartnerQuery.appPartners[appPartnerId]) {
+          continue
+        }
+        if (
+          config.soloPartnerIds != null &&
+          !config.soloPartnerIds.includes(partnerId)
+        ) {
+          continue
+        }
+      }
+      runPlugins.push({ app, partnerId, pluginId })
+    }
+    const promises: Array<Promise<void>> = []
+    for (const runPluginParams of runPlugins) {
+      await semaphore.acquire()
+      const key = `${app.appId}_${runPluginParams.partnerId}`
+      monitor.onStart(key)
+      const promise = runPluginDetailed(runPluginParams)
+        .then(result => {
+          reportResult(monitor, key, result)
+          if (result.skipped) return
+          monitor.onInserted(key, result.newDocs)
+          const limit = monitor.takeVolumeCheck(key)
+          if (limit == null) return
+          // Not awaited, so that a slow count cannot delay ingestion:
+          checkVolume(monitor, key, limit).catch(e =>
+            datelog(`Volume check failed for ${key}: ${redactError(String(e))}`)
+          )
+        })
+        .finally(() => semaphore.release())
+      promises.push(promise)
+    }
+    await Promise.all(promises)
   }
 }
 
@@ -218,14 +286,15 @@ const filterAddNewTxs = async (
   docIds: string[],
   transactions: StandardTx[],
   log: ScopedLog
-): Promise<void> => {
-  if (docIds.length < 1 || transactions.length < 1) return
+): Promise<number> => {
+  if (docIds.length < 1 || transactions.length < 1) return 0
   const queryResults = await dbTransactions.fetch(
     { keys: docIds },
     { include_docs: true }
   )
 
   const newDocs: DbTx[] = []
+  const newDocIds = new Set<string>()
   for (const docId of docIds) {
     const queryResult = queryResults.rows.find(
       doc => 'id' in doc && doc.id === docId && doc.doc != null
@@ -250,6 +319,7 @@ const filterAddNewTxs = async (
 
       log(`[filterAddNewTxs] new doc id: ${newObj._id}`)
       newDocs.push(newObj)
+      newDocIds.add(docId)
     } else {
       // Chain fields this read left unknown keep their stored values, so a
       // degraded run neither counts as a change nor erases a known chain.
@@ -273,25 +343,26 @@ const filterAddNewTxs = async (
   }
 
   try {
-    await promiseTimeout(
+    const refusedIds = await promiseTimeout(
       'pagination',
       pagination(newDocs, dbTransactions, log),
       log
     )
+    for (const id of refusedIds) newDocIds.delete(id)
   } catch (e) {
     log.error('[filterAddNewTxs] Error doing bulk transaction insert', e)
     throw e
   }
+  return newDocIds.size
 }
 
+/** Stores the transactions and returns how many were not stored before. */
 async function insertTransactions(
   transactions: StandardTx[],
   pluginId: string,
   log: ScopedLog
-): Promise<any> {
-  const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
-    'reports_transactions'
-  )
+): Promise<number> {
+  let newDocCount = 0
   let docIds: string[] = []
   let startIndex = 0
   for (let i = 0; i < transactions.length; i++) {
@@ -304,11 +375,24 @@ async function insertTransactions(
     if (docIds.length < BULK_FETCH_SIZE) continue
 
     log(`[insertTransactions] ${startIndex} to ${i} of ${transactions.length}`)
-    await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
+    newDocCount += await filterAddNewTxs(
+      pluginId,
+      dbTransactions,
+      docIds,
+      transactions,
+      log
+    )
     docIds = []
     startIndex = i + 1
   }
-  await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
+  newDocCount += await filterAddNewTxs(
+    pluginId,
+    dbTransactions,
+    docIds,
+    transactions,
+    log
+  )
+  return newDocCount
 }
 
 interface RunPluginParams {
@@ -317,19 +401,39 @@ interface RunPluginParams {
   pluginId: string
 }
 
+export interface RunPluginResult {
+  /** One line on how the run ended. */
+  status: string
+  /** Set when the run threw or the partner returned an error. */
+  error?: string
+  /** The partner was not queried. */
+  skipped: boolean
+  /** Transactions this run stored that were not stored before. */
+  newDocs: number
+}
+
 export async function runPlugin(params: RunPluginParams): Promise<string> {
+  const { status } = await runPluginDetailed(params)
+  return status
+}
+
+export async function runPluginDetailed(
+  params: RunPluginParams
+): Promise<RunPluginResult> {
   const { app, partnerId, pluginId } = params
   const start = Date.now()
   const log = createScopedLog(app.appId, partnerId)
   let errorText = ''
+  let newDocs = 0
   try {
     // obtains function that corresponds to current pluginId
     const plugin = plugins.find(plugin => plugin.pluginId === pluginId)
     // if current plugin is not within the list of partners skip to next
     if (plugin === undefined) {
       errorText = `[runPlugin] ${partnerId} Missing or disabled plugin`
-      log(errorText)
-      return errorText
+      if (!missingPluginIds.has(pluginId)) log(errorText)
+      missingPluginIds.add(pluginId)
+      return { status: errorText, skipped: true, newDocs }
     }
 
     // get progress cache to see where previous query ended
@@ -374,7 +478,7 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
       log(`[runPlugin] Successful query`)
     }
 
-    await promiseTimeout(
+    newDocs = await promiseTimeout(
       'insertTransactions',
       insertTransactions(result.transactions, `${app.appId}_${partnerId}`, log),
       log
@@ -409,19 +513,19 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
       }
     }
     if (result.error != null) {
-      errorText = `[runPlugin] ${partnerId} Error: ${result.error}`
-      log.error(errorText)
-      return errorText
+      const error = redactError(result.error)
+      errorText = `[runPlugin] ${partnerId} Error: ${error}`
+      return { status: errorText, error, skipped: false, newDocs }
     }
 
     // Returning a successful completion message
     const completionTime = (Date.now() - start) / 1000
     const successfulCompletionMessage = `[runPlugin] ${partnerId} Successful update in ${completionTime} seconds.`
     log(successfulCompletionMessage)
-    return successfulCompletionMessage
+    return { status: successfulCompletionMessage, skipped: false, newDocs }
   } catch (e) {
-    errorText = `[runPlugin] ${partnerId} Error: ${String(e)}`
-    log.error(errorText)
-    return errorText
+    const error = redactError(String(e))
+    errorText = `[runPlugin] ${partnerId} Error: ${error}`
+    return { status: errorText, error, skipped: false, newDocs }
   }
 }

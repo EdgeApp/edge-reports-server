@@ -2,6 +2,17 @@ import { makeConfig } from 'cleaner-config'
 import { asArray, asNumber, asObject, asOptional, asString } from 'cleaners'
 import { asCouchCredentials } from 'edge-server-tools'
 
+const asAlerts = asObject({
+  /** Slack incoming webhook. Without one, alerts are only logged. */
+  slackWebhookUrl: asOptional(asString),
+  errorCount: asOptional(asNumber, 3),
+  minWeeklyTxs: asOptional(asNumber, 35),
+  stuckMinutes: asOptional(asNumber, 180),
+  /** `<appId>_<partnerId>` keys that never alert. */
+  mutedPartners: asOptional(asArray(asString), []),
+  repeatHours: asOptional(asNumber, 6)
+})
+
 export const asConfig = asObject({
   couchDbFullpath: asOptional(
     asString,
@@ -33,6 +44,11 @@ export const asConfig = asObject({
   posthog: asOptional(
     asObject({ host: asString, projectId: asString, apiKey: asString })
   ),
+  /**
+   * Partner ingestion alerts. The fallback runs the cleaner on an empty
+   * object, so that its defaults apply when the config has no `alerts` block.
+   */
+  alerts: asOptional(asAlerts, () => asAlerts({})),
   couchUris: asOptional(asCouchCredentials, {
     wusa: 'http://username:password@localhost:5984'
   })

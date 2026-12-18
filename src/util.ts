@@ -90,6 +90,40 @@ export const smartIsoDateFromTimestamp = (
   }
 }
 
+const MAX_ERROR_CHARS = 300
+
+/** Names a URL's host only, or nothing when the host cannot be told safely. */
+const describeUrl = (url: string): string => {
+  // An unescaped slash in a password moves the host, so userinfo hides it all
+  if (url.includes('@')) return '<url>'
+  try {
+    return `<url ${new URL(url).host}>`
+  } catch (e) {
+    return '<url>'
+  }
+}
+
+/**
+ * Removes the places a partner credential shows up in errors and logs: a URL's
+ * path, query or userinfo, and the header value node-fetch quotes when it
+ * refuses one.
+ */
+export const redactSecrets = (text: string): string =>
+  text
+    .replace(
+      /[\s\S]* is not a legal HTTP header value/,
+      '<redacted> is not a legal HTTP header value'
+    )
+    .replace(/https?:\/\/[^\s"<>]+/gi, describeUrl)
+
+/** Redacts an error and caps its length, so that it is fit to post. */
+export const redactError = (text: string): string => {
+  const redacted = redactSecrets(text)
+  return redacted.length > MAX_ERROR_CHARS
+    ? `${redacted.slice(0, MAX_ERROR_CHARS)}...`
+    : redacted
+}
+
 /** Datelog for non-partner files. Partners should use the scoped log passed via PluginParams. */
 export const datelog = function(...args: any): void {
   const date = new Date().toISOString()
