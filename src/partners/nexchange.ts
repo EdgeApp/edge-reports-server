@@ -191,9 +191,13 @@ function truncateForError(text: string): string {
  * populate chain plugin id and token id.
  */
 export async function fetchNexchangeCurrencyMap(
+  apiKey: string,
   io: NexchangeIo = defaultNexchangeIo
 ): Promise<NexchangeCurrencyInfoMap> {
-  const response = await io.fetch(CURRENCY_URL, { method: 'GET' })
+  const response = await io.fetch(CURRENCY_URL, {
+    headers: { 'x-api-key': apiKey },
+    method: 'GET'
+  })
   if (!response.ok) {
     const text = await response.text()
     throw new Error(
@@ -336,13 +340,14 @@ export async function queryNexchange(
   let cursor: string | undefined
   let offset = 0
   let page = 0
+  let queryError: string | undefined
 
   try {
     // The currency catalog supplies the network/contract metadata that the
     // audit-orders endpoint omits, so it is required for chain/token
-    // enrichment.  Fetch it up front; a failure aborts the run (saving
-    // nothing) rather than persisting a batch of unenriched transactions.
-    const currencyMap = await fetchNexchangeCurrencyMap(io)
+    // enrichment.  Fetch it up front; a failure ends the run with an error
+    // before any order is read, so no unenriched transaction is saved.
+    const currencyMap = await fetchNexchangeCurrencyMap(apiKey, io)
 
     for (; page < MAX_PAGES; page++) {
       const params: string[] = [
@@ -389,12 +394,13 @@ export async function queryNexchange(
       }
     }
   } catch (e) {
-    log.error(String(e))
-    // Do not re-throw. Pagination is oldest -> newest, so any transactions
-    // already collected are fully processed and older than latestIsoDate; we
-    // can safely persist that progress and resume from it next run. A failing
-    // order halts pagination (it is never silently skipped) so its volume is
-    // retried rather than lost.
+    queryError = String(e)
+    log.error(queryError)
+    // Report the error without re-throwing. Pagination is oldest -> newest,
+    // so any transactions already collected are fully processed and older
+    // than latestIsoDate; the run saves that progress and resumes from it
+    // next time. A failing order halts pagination (it is never silently
+    // skipped) so its volume is retried rather than lost.
   }
 
   if (page >= MAX_PAGES) {
@@ -405,7 +411,8 @@ export async function queryNexchange(
 
   return {
     settings: { latestIsoDate },
-    transactions: Array.from(txByOrderId.values())
+    transactions: Array.from(txByOrderId.values()),
+    error: queryError
   }
 }
 
