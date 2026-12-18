@@ -358,14 +358,32 @@ export const godex: PartnerPlugin = {
   pluginId: 'godex'
 }
 
+/**
+ * Parse Godex's created_at, which older orders send as unix seconds and newer
+ * orders as an ISO string. A string without a timezone is UTC. Anything else
+ * throws, so a run never stores a guessed date.
+ */
+export function parseGodexDate(
+  createdAt: string
+): { isoDate: string; timestamp: number } {
+  if (/^\d+$/.test(createdAt)) {
+    return smartIsoDateFromTimestamp(Number(createdAt))
+  }
+  const hasTimezone = /(Z|[+-]\d{2}:\d{2})$/.test(createdAt)
+  const date = new Date(hasTimezone ? createdAt : `${createdAt}Z`)
+  if (isNaN(date.getTime())) {
+    throw new Error(`Godex: unparseable created_at '${createdAt}'`)
+  }
+  return { isoDate: date.toISOString(), timestamp: date.getTime() / 1000 }
+}
+
 export async function processGodexTx(
   rawTx: unknown,
   pluginParams: PluginParams
 ): Promise<StandardTx> {
   const { log } = pluginParams
   const tx: GodexTx = asGodexTx(rawTx)
-  const ts = parseInt(tx.created_at)
-  const { isoDate, timestamp } = smartIsoDateFromTimestamp(ts)
+  const { isoDate, timestamp } = parseGodexDate(tx.created_at)
 
   // Extract network codes from tx
   const networkFromCode = tx.network_from_code
