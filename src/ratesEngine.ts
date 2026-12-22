@@ -122,7 +122,7 @@ export async function ratesEngine(): Promise<void> {
   }
 }
 
-async function updateTxValuesV3(transaction: DbTx): Promise<void> {
+export async function updateTxValuesV3(transaction: DbTx): Promise<void> {
   const {
     isoDate,
     depositCurrency,

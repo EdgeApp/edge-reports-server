@@ -18,6 +18,7 @@
 - added: v2 dashboard Networks section and a per-chart Day/Week/Month interval with range-based defaults
 - added: rewindProgress script to rewind partner query cursors for a backfill
 - added: v2 dashboard Campaigns section: settled volume by installer campaign or promotion, with per-provider join rates
+- added: correctOrders script to correct stored Maya amounts, THORChain TCY token ids and Godex 1970 dates
 - changed: Update sideshift plugin with new optional API fields
 - changed: Query both old and new Sideshift affiliate accounts and merge completed orders to preserve full shift history across an affiliate-account rotation
 - changed: Add signature header support to Exolix
@@ -63,6 +64,11 @@
 - changed: Paginate caching engine to prevent timeouts
 - changed: Create caching engine 'initialized' document entry for each app:partner pair
 - fixed: Properly handle null values in 'number' typed fields
+- fixed: Maya CACAO volume reported 100x too high
+- fixed: MAYA and THORChain TCY swaps priced as CACAO and RUNE
+- fixed: New Godex orders stored with a 1970 date
+- fixed: Godex orders paid in PYUSD or an unknown coin stop the run
+- fixed: n.exchange reports no orders and no error when its currency catalog rejects the request
 
 ## 0.1.0
 

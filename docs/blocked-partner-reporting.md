@@ -1,7 +1,7 @@
 # Blocked partner reporting APIs
 
-Two partners have no working reporting plugin, and neither is blocked on work
-this repo can do alone. Bridgeless has no partner API either, but a chain scan
+Simplex has no working reporting plugin, and it is not blocked on work this
+repo can do alone. Bridgeless has no partner API either, but a chain scan
 replaces it; its section records what that scan relies on. This records what
 each one actually needs, with the evidence, so that the next person does not
 repeat the investigation.
@@ -17,42 +17,7 @@ Last verified 2026-07-31.
 
 | Partner | Plugin state | Blocked on | Who unblocks it |
 | --- | --- | --- | --- |
-| nexchange | Ships here, but unverifiable | API key lacks the reporting scope | nexchange support |
 | Simplex | `src/partners/simplex.ts`, wrong host and auth | A server-side reporting key that does not exist yet | Simplex partner support |
-
-## nexchange
-
-The plugin ships in this branch, descended from
-[#217](https://github.com/EdgeApp/edge-reports-server/pull/217). It was ported
-twice; this branch carries one copy and there is nothing left to deduplicate.
-
-Two fixes found while porting are applied here, and are worth carrying into any
-other surviving copy:
-
-- Use `asMaybe` rather than `asOptional(asEither(asString, asNull), null)` on the
-  nullable response fields. `asOptional` still throws on an unexpected type, so
-  one odd row aborts the whole page, exhausts the retries and stalls the window.
-- Treat a zero contract address (`0x000…0`) as the chain's native asset. Without
-  it `createTokenId` mints a non-null tokenId for the gas asset and mis-routes
-  its rates and volume. Banxa and Moonpay special-case this the same way.
-
-The remaining blocker is credentials, and it is independent of whose code lands.
-The key in `env.json` (`NEXCHANGE_INIT.apiKey`) authenticates but is not
-authorised for the reporting resource:
-
-```
-GET https://api.n.exchange/en/api/v1/audit-orders
--> HTTP 403 {"detail":"API key is not authorised for this resource"}
-```
-
-A 403 rather than a 401 is the point: the key is recognised, the scope is
-missing. There is no self-serve key console.
-
-**Ask:** email support@n.exchange or the account manager for a reporting-scoped
-key, and ask them to confirm the exact header and path for audit-orders. The
-public v1/v2 OpenAPI specs document `Authorization: ApiKey <key>` and do not
-mention `x-api-key` at all, while the ported plugin sends `x-api-key`. Confirm
-the header in the same message.
 
 ## Simplex
 

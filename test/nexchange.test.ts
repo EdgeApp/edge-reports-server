@@ -1,14 +1,18 @@
 import { expect } from 'chai'
 import { describe, it } from 'mocha'
+import { Response } from 'node-fetch'
 
 import {
   NEXCHANGE_NETWORK_TO_PLUGIN_ID,
   NexchangeCurrencyInfoMap,
+  NexchangeIo,
   parseApiDate,
   processNexchangeTx,
+  queryNexchange,
   resolveNexchangeAsset,
   toQueryIsoDate
 } from '../src/partners/nexchange'
+import { PluginParams, ScopedLog } from '../src/types'
 
 const currencyMap: NexchangeCurrencyInfoMap = {
   BTC: {
@@ -114,7 +118,75 @@ function makeRawOrder(overrides: { [key: string]: any } = {}): unknown {
   }
 }
 
+interface FetchCall {
+  url: string
+  headers: unknown
+}
+
+/** Serves the catalog response given and one page of orders. */
+function makeIo(
+  catalogResponse: () => Response,
+  orders: unknown[] = []
+): NexchangeIo & { calls: FetchCall[] } {
+  const calls: FetchCall[] = []
+  return {
+    calls,
+    fetch: async (url, init) => {
+      const href = String(url)
+      calls.push({ url: href, headers: init?.headers })
+      if (href.includes('/currency/')) return catalogResponse()
+      const body = { orders, nextCursor: null, hasMore: false }
+      return new Response(JSON.stringify(body), { status: 200 })
+    }
+  }
+}
+
+const catalogOk = (): Response =>
+  new Response(JSON.stringify(Object.values(currencyMap)), { status: 200 })
+
+function makeParams(): PluginParams {
+  const log: ScopedLog = Object.assign(() => undefined, {
+    warn: () => undefined,
+    error: () => undefined
+  })
+  return {
+    apiKeys: { apiKey: 'test-key' },
+    settings: { latestIsoDate: '2026-01-20T00:00:00.000Z' },
+    log
+  }
+}
+
 describe('nexchange plugin', () => {
+  describe('queryNexchange', () => {
+    it('sends the api key on the catalog and orders requests', async () => {
+      const io = makeIo(catalogOk, [makeRawOrder()])
+      const result = await queryNexchange(makeParams(), io)
+      expect(result.error).to.equal(undefined)
+      expect(result.transactions.map(tx => tx.orderId)).to.deep.equal([
+        'NEX-DEFAULT'
+      ])
+      expect(io.calls.map(call => call.headers)).to.deep.equal([
+        { 'x-api-key': 'test-key' },
+        { 'x-api-key': 'test-key' }
+      ])
+    })
+
+    it('reports a failed catalog fetch as a run error', async () => {
+      const io = makeIo(
+        () =>
+          new Response('{"detail":"Invalid API key"}', {
+            status: 401
+          }),
+        [makeRawOrder()]
+      )
+      const result = await queryNexchange(makeParams(), io)
+      expect(result.error).to.match(/^Error: HTTP 401: /)
+      expect(result.transactions).to.deep.equal([])
+      expect(result.settings.latestIsoDate).to.equal('2026-01-20T00:00:00.000Z')
+      expect(io.calls).to.have.length(1)
+    })
+  })
+
   describe('processNexchangeTx', () => {
     it('maps Edge audit order payload into StandardTx with chain plugin and token ids', () => {
       const tx = processNexchangeTx(
