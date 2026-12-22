@@ -32,6 +32,7 @@
 - changed: Save Banxa backfill progress every 12 weeks of orders
 - fixed: Sideshift queries stop once an account has no newer completed orders
 - fixed: Changehero records orders on Arc, Monad and unmapped chains instead of losing older orders
+- fixed: Swapuz orders are recorded again through the new Swapuz Partner API
 - fixed: Swapter queries read every page instead of stopping after the first 200 orders
 - fixed: Show Simplex, LibertyX and Changelly volume under its real network in the v2 dashboard instead of "Unknown network"
 - fixed: Record Banxa orders for TON, FIL, XTZ and DAI on Ethereum
