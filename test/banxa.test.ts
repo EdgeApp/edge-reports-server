@@ -4,6 +4,7 @@ import { after, before, beforeEach, describe, it } from 'mocha'
 import { AddressInfo } from 'net'
 import { Response } from 'node-fetch'
 
+import { makeIngestionMonitor } from '../src/alerts'
 import { config } from '../src/config'
 import { BanxaIo, queryBanxa } from '../src/partners/banxa'
 import { PluginParams, ScopedLog, StandardTx } from '../src/types'
@@ -341,6 +342,8 @@ describe('queryBanxa', () => {
 describe('runPlugin with the Banxa plugin', () => {
   const realCouchDbFullpath = config.couchDbFullpath
   let runPlugin: typeof import('../src/queryEngine').runPlugin
+  let runPluginDetailed: typeof import('../src/queryEngine').runPluginDetailed
+  let runMonitoredQueryLoop: typeof import('../src/queryEngine').runMonitoredQueryLoop
   let server: Server
   let serverUrl: string
 
@@ -349,6 +352,11 @@ describe('runPlugin with the Banxa plugin', () => {
   let progressSaves: number
   let orderRequests: number
   let orderStatus: (requestIndex: number) => number
+  let orderList: (requestIndex: number) => unknown[]
+  let progressSaveStatus: number
+  let existingDocs: { [id: string]: unknown }
+  let storedDocs: Array<{ _id: string }>
+  let bulkError: boolean
 
   before(async function() {
     this.timeout(60000)
@@ -360,10 +368,48 @@ describe('runPlugin with the Banxa plugin', () => {
         })
         response.end(JSON.stringify(body))
       }
+      const readBody = (onBody: (body: any) => void): void => {
+        let body = ''
+        request.on('data', chunk => {
+          body += String(chunk)
+        })
+        request.on('end', () => onBody(JSON.parse(body)))
+      }
       const url = request.url ?? ''
-      if (!url.startsWith('/reports_progresscache')) {
-        const status = orderStatus(orderRequests++)
-        send(status, status === 200 ? { data: { orders: [] } } : 'denied')
+      if (url.startsWith('/reports_transactions/_all_docs')) {
+        readBody(({ keys }: { keys: string[] }) => {
+          const rows = keys.map(key =>
+            existingDocs[key] == null
+              ? { key, error: 'not_found' }
+              : { id: key, key, value: {}, doc: existingDocs[key] }
+          )
+          send(200, { rows })
+        })
+      } else if (url.startsWith('/reports_transactions/_bulk_docs')) {
+        readBody(({ docs }: { docs: Array<{ _id: string }> }) => {
+          storedDocs.push(...docs)
+          send(
+            201,
+            docs.map(doc =>
+              bulkError
+                ? { id: doc._id, error: 'conflict', reason: 'conflict' }
+                : { ok: true, id: doc._id, rev: '1-rev' }
+            )
+          )
+        })
+      } else if (url.startsWith('/reports_apps')) {
+        send(500, { error: 'unavailable', reason: 'Couch is down' })
+      } else if (url.startsWith('/reports_settings')) {
+        send(404, { error: 'not_found' })
+      } else if (!url.startsWith('/reports_progresscache')) {
+        const requestIndex = orderRequests++
+        const status = orderStatus(requestIndex)
+        send(
+          status,
+          status === 200
+            ? { data: { orders: orderList(requestIndex) } }
+            : 'denied'
+        )
       } else if (request.method === 'GET') {
         if (progressDoc == null) send(404, { error: 'not_found' })
         else send(200, progressDoc)
@@ -373,6 +419,10 @@ describe('runPlugin with the Banxa plugin', () => {
           body += String(chunk)
         })
         request.on('end', () => {
+          if (progressSaveStatus !== 201) {
+            send(progressSaveStatus, { error: 'unavailable' })
+            return
+          }
           progressDoc = JSON.parse(body)
           progressSaves++
           send(201, { ok: true, id: 'progress', rev: `${progressSaves}-rev` })
@@ -387,7 +437,9 @@ describe('runPlugin with the Banxa plugin', () => {
 
     // The engine binds its database connection to this value when it loads
     config.couchDbFullpath = serverUrl
-    ;({ runPlugin } = await import('../src/queryEngine'))
+    ;({ runPlugin, runPluginDetailed, runMonitoredQueryLoop } = await import(
+      '../src/queryEngine'
+    ))
   })
 
   after(done => {
@@ -398,32 +450,38 @@ describe('runPlugin with the Banxa plugin', () => {
   beforeEach(() => {
     progressSaves = 0
     orderRequests = 0
+    orderList = () => []
+    progressSaveStatus = 201
+    existingDocs = {}
+    storedDocs = []
+    bulkError = false
   })
 
-  const runBanxa = async (): Promise<string> =>
-    await runPlugin({
-      app: {
-        _id: 'edge',
-        _rev: '1-rev',
-        appId: 'edge',
-        appName: 'Edge',
-        partnerIds: {
-          banxa: {
-            pluginId: 'banxa',
-            revShareRate: undefined,
-            apiKeys: {
-              apiKey: 'key',
-              apiKeyV2: 'keyV2',
-              partnerId: 'edge',
-              partnerUrl: serverUrl,
-              secret: 'secret'
-            }
+  const banxaParams = (): Parameters<typeof runPlugin>[0] => ({
+    app: {
+      _id: 'edge',
+      _rev: '1-rev',
+      appId: 'edge',
+      appName: 'Edge',
+      partnerIds: {
+        banxa: {
+          pluginId: 'banxa',
+          revShareRate: undefined,
+          apiKeys: {
+            apiKey: 'key',
+            apiKeyV2: 'keyV2',
+            partnerId: 'edge',
+            partnerUrl: serverUrl,
+            secret: 'secret'
           }
         }
-      },
-      partnerId: 'banxa',
-      pluginId: 'banxa'
-    })
+      }
+    },
+    partnerId: 'banxa',
+    pluginId: 'banxa'
+  })
+
+  const runBanxa = async (): Promise<string> => await runPlugin(banxaParams())
 
   const startProgressAt = (latestIsoDate: string): void => {
     progressDoc = { progressCache: { latestIsoDate } }
@@ -469,5 +527,98 @@ describe('runPlugin with the Banxa plugin', () => {
     expect(status).to.include('Successful update')
     const savedDate = progressDoc?.progressCache.latestIsoDate ?? ''
     expect(savedDate > latestIsoDate).to.equal(true)
+  })
+
+  describe('runPluginDetailed', () => {
+    it('reports a returned partner error as a failure', async () => {
+      startProgressAt(daysAgo(30))
+      orderStatus = () => 401
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.skipped).to.equal(false)
+      expect(result.error).to.include('401')
+    })
+
+    it('reports a thrown error as a failure', async () => {
+      startProgressAt(daysAgo(1))
+      orderStatus = () => 200
+      progressSaveStatus = 500
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.include('Error inserting progress')
+      expect(result.status).to.include('banxa Error:')
+    })
+
+    it('reports success with no error', async () => {
+      startProgressAt(daysAgo(1))
+      orderStatus = () => 200
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.equal(undefined)
+      expect(result.skipped).to.equal(false)
+      expect(result.newDocs).to.equal(0)
+    })
+
+    it('reports a missing plugin as skipped', async () => {
+      const result = await runPluginDetailed({
+        ...banxaParams(),
+        pluginId: 'nonexistent'
+      })
+
+      expect(result.skipped).to.equal(true)
+      expect(result.error).to.equal(undefined)
+    })
+
+    it('reports a logged storage error without a failure', async () => {
+      startProgressAt(daysAgo(1))
+      orderStatus = () => 200
+      orderList = requestIndex => (requestIndex === 0 ? [makeOrder()] : [])
+      bulkError = true
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(storedDocs).to.have.length(1)
+      expect(result.error).to.equal(undefined)
+    })
+
+    it('counts new transactions but not updates to stored ones', async () => {
+      startProgressAt(daysAgo(1))
+      orderStatus = () => 200
+      orderList = requestIndex => (requestIndex === 0 ? [makeOrder()] : [])
+
+      const first = await runPluginDetailed(banxaParams())
+      expect(first.newDocs).to.equal(1)
+
+      const [stored] = storedDocs
+      existingDocs[stored._id] = { ...stored, _rev: '1-rev', status: 'pending' }
+      storedDocs = []
+      orderRequests = 0
+      startProgressAt(daysAgo(1))
+
+      const second = await runPluginDetailed(banxaParams())
+      expect(storedDocs).to.have.length(1)
+      expect(second.newDocs).to.equal(0)
+    })
+  })
+
+  describe('runMonitoredQueryLoop', () => {
+    it('reports a failed loop to the monitor and resolves', async () => {
+      const monitor = makeIngestionMonitor({
+        errorCount: 3,
+        minWeeklyTxs: 35,
+        stuckMinutes: 180,
+        mutedPartners: [],
+        repeatHours: 6
+      })
+
+      for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+
+      const lines = monitor.drain()
+      expect(lines).to.have.length(1)
+      expect(lines[0]).to.include('loop failed 3 runs in a row')
+    })
   })
 })
