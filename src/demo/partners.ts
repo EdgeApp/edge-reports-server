@@ -29,6 +29,10 @@ export default {
     type: 'fiat',
     color: '#EA332E'
   },
+  changeangel: {
+    type: 'swap',
+    color: '#2D4FD6'
+  },
   changehero: {
     type: 'swap',
     color: '#4D90EF'

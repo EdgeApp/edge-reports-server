@@ -8,6 +8,7 @@ import { bitaccess } from './partners/bitaccess'
 import { bitrefill } from './partners/bitrefill'
 import { bitsofgold } from './partners/bitsofgold'
 import { bity } from './partners/bity'
+import { changeangel } from './partners/changeangel'
 import { changehero } from './partners/changehero'
 import { changelly } from './partners/changelly'
 import { changenow } from './partners/changenow'
@@ -59,6 +60,7 @@ const plugins = [
   bitsofgold,
   bity,
   bitrefill,
+  changeangel,
   changelly,
   changenow,
   changehero,
