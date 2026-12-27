@@ -19,7 +19,12 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, smartIsoDateFromTimestamp, snooze } from '../util'
+import {
+  parseOrderAmount,
+  retryFetch,
+  smartIsoDateFromTimestamp,
+  snooze
+} from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -44,6 +49,7 @@ const SIDESHIFT_NETWORK_TO_PLUGIN_ID: ChainNameToPluginIdMapping = {
   doge: 'dogecoin',
   ethereum: 'ethereum',
   fantom: 'fantom',
+  hyperevm: 'hyperevm',
   litecoin: 'litecoin',
   monad: 'monad',
   monero: 'monero',
@@ -119,7 +125,10 @@ async function fetchSideshiftCoins(): Promise<Map<string, string | null>> {
 
   const response = await retryFetch('https://sideshift.ai/api/v2/coins')
   if (!response.ok) {
-    throw new Error(`Failed to fetch sideshift coins: ${response.status}`)
+    const text = await response.text()
+    throw new Error(
+      `Failed to fetch sideshift coins: ${response.status} ${text}`
+    )
   }
 
   const coins = asSideshiftCoinsResponse(await response.json())
@@ -537,7 +546,7 @@ export async function processSideshiftTx(
     depositChainPluginId: depositAsset.chainPluginId,
     depositEvmChainId: depositAsset.evmChainId,
     depositTokenId: depositAsset.tokenId,
-    depositAmount: Number(tx.invoiceAmount),
+    depositAmount: parseOrderAmount(tx.invoiceAmount, tx.id),
     direction: null,
     exchangeType: 'swap',
     paymentType: null,
@@ -547,7 +556,7 @@ export async function processSideshiftTx(
     payoutChainPluginId: payoutAsset.chainPluginId,
     payoutEvmChainId: payoutAsset.evmChainId,
     payoutTokenId: payoutAsset.tokenId,
-    payoutAmount: Number(tx.settleAmount),
+    payoutAmount: parseOrderAmount(tx.settleAmount, tx.id),
     timestamp,
     isoDate,
     usdValue: -1,

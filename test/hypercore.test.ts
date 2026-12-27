@@ -2,9 +2,11 @@ import { expect } from 'chai'
 import { after, before, describe, it } from 'mocha'
 import * as nodeFetch from 'node-fetch'
 
+import { processChangeNowTx } from '../src/partners/changenow'
 import { processExolixTx } from '../src/partners/exolix'
 import { processLetsExchangeTx } from '../src/partners/letsexchange'
 import { processLifiTx } from '../src/partners/lifi'
+import { processSideshiftTx } from '../src/partners/sideshift'
 import { PluginParams } from '../src/types'
 import { createTokenId } from '../src/util/asEdgeTokenId'
 import { noopLog } from './noopLog'
@@ -326,7 +328,24 @@ describe('Hyperliquid orders that need a coin list', function() {
   // Rows from the live ChangeNOW and SideShift coin lists, cut to the fields we
   // read. The LetsExchange orders below carry their own contracts:
   const coinLists: { [url: string]: unknown } = {
-    'https://api.letsexchange.io/api/v1/coins': []
+    'https://api.changenow.io/v2/exchange/currencies?active=true': [
+      { ticker: 'eth', network: 'eth', legacyTicker: 'eth' },
+      { ticker: 'hype', network: 'hyperevm', legacyTicker: 'hype' }
+    ],
+    'https://api.letsexchange.io/api/v1/coins': [],
+    'https://sideshift.ai/api/v2/coins': [
+      { coin: 'ETH', networks: ['ethereum'] },
+      { coin: 'HYPE', networks: ['hyperevm'] },
+      {
+        coin: 'USDT0',
+        networks: ['hyperevm'],
+        tokenDetails: {
+          hyperevm: {
+            contractAddress: '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb'
+          }
+        }
+      }
+    ]
   }
 
   const fetchModule: { default: unknown } = nodeFetch
@@ -341,6 +360,84 @@ describe('Hyperliquid orders that need a coin list', function() {
   after(function() {
     fetchModule.default = originalFetch
   })
+
+  it('reads the ChangeNOW hyperevm network', async function() {
+    const tx = await processChangeNowTx(
+      {
+        createdAt: '2026-12-26T00:00:00.000',
+        requestId: 'order',
+        status: 'finished',
+        payin: {
+          currency: 'eth',
+          network: 'eth',
+          address: 'deposit',
+          amount: 0.05
+        },
+        payout: {
+          currency: 'hype',
+          network: 'hyperevm',
+          address: 'withdrawal',
+          amount: 1.4
+        }
+      },
+      pluginParams
+    )
+    expect(tx.payoutChainPluginId).to.equal('hyperevm')
+    expect(tx.payoutEvmChainId).to.equal(999)
+    expect(tx.payoutTokenId).to.equal(null)
+  })
+
+  const makeSideshiftOrder = (settleAsset: string): unknown => ({
+    id: 'order',
+    status: 'settled',
+    depositAddress: { address: 'deposit' },
+    depositAsset: 'ETH',
+    depositNetwork: 'ethereum',
+    invoiceAmount: '0.05',
+    settleAddress: { address: 'withdrawal' },
+    settleAmount: '1.4',
+    settleAsset,
+    settleNetwork: 'hyperevm',
+    createdAt: '2026-12-26T00:00:00.000Z'
+  })
+
+  it('reads the SideShift hyperevm network', async function() {
+    const tx = await processSideshiftTx(
+      makeSideshiftOrder('HYPE'),
+      pluginParams
+    )
+    expect(tx.payoutChainPluginId).to.equal('hyperevm')
+    expect(tx.payoutEvmChainId).to.equal(999)
+    expect(tx.payoutTokenId).to.equal(null)
+  })
+
+  it('reads SideShift USDT on HyperEVM as USDT0', async function() {
+    const tx = await processSideshiftTx(
+      makeSideshiftOrder('USDT'),
+      pluginParams
+    )
+    expect(tx.payoutChainPluginId).to.equal('hyperevm')
+    expect(tx.payoutTokenId).to.equal(
+      'b8ce59fc3717ada4c02eadf9682a9e934f625ebb'
+    )
+  })
+
+  for (const field of ['invoiceAmount', 'settleAmount']) {
+    for (const amount of ['abc', '', ' ']) {
+      it(`rejects a SideShift ${field} of "${amount}"`, async function() {
+        const order = Object.assign({}, makeSideshiftOrder('HYPE'), {
+          [field]: amount
+        })
+        let message = ''
+        await processSideshiftTx(order, pluginParams).catch(
+          (error: unknown) => {
+            message = String(error)
+          }
+        )
+        expect(message).to.contain('Invalid amount in order')
+      })
+    }
+  }
 
   const processLetsExchangeOrder = async (
     coin: string,

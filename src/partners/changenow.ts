@@ -63,6 +63,7 @@ const CHANGENOW_NETWORK_TO_PLUGIN_ID: ChainNameToPluginIdMapping = {
   ftm: 'fantom',
   grs: 'groestlcoin',
   hbar: 'hedera',
+  hyperevm: 'hyperevm',
   kin: 'kin',
   ltc: 'litecoin',
   matic: 'polygon',
