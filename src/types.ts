@@ -43,6 +43,9 @@ export interface PartnerPlugin {
   queryFunc: (param: PluginParams) => Promise<PluginResult>
   pluginName: string
   pluginId: string
+  // Set when one order can have several payments. The stored document then
+  // always holds the newest one. Undefined means the payment is not known.
+  getPaymentId?: (rawTx: unknown) => string | undefined
 }
 
 const asStatus = asValue(

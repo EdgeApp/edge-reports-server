@@ -1,8 +1,15 @@
 import { expect } from 'chai'
+import { asMaybe, asObject, asString } from 'cleaners'
 import { describe, it } from 'mocha'
 
 import { StandardTx } from '../src/types'
-import { missingChainFields, planTxUpdate } from '../src/util/updateTx'
+import {
+  describeLostPayments,
+  findLostPayments,
+  keepNewestPerOrder,
+  missingChainFields,
+  planTxUpdate
+} from '../src/util/updateTx'
 
 const storedTx: StandardTx = {
   status: 'complete',
@@ -42,7 +49,66 @@ const degradedTx: StandardTx = {
   payoutTokenId: undefined
 }
 
+const getId = (rawTx: unknown): string | undefined =>
+  asMaybe(asObject({ id: asString }))(rawTx)?.id
+
 describe('planTxUpdate', () => {
+  it('leaves a newer stored payment of the same order alone', () => {
+    const refund: StandardTx = { ...storedTx, status: 'refunded' }
+    const older = { ...refund, timestamp: storedTx.timestamp - 1 }
+    const plan = (stored: unknown, fresh: unknown): string[] =>
+      planTxUpdate(
+        { ...storedTx, rawTx: stored },
+        { ...older, rawTx: fresh },
+        getId
+      ).changedFields
+
+    expect(plan({ id: 'b' }, { id: 'a' })).to.eql([])
+    // The same payment, or one that names no id, still updates
+    expect(plan({ id: 'a' }, { id: 'a' })).to.eql(['status'])
+    expect(plan({}, { id: 'a' })).to.eql(['status'])
+    expect(planTxUpdate(storedTx, older).changedFields).to.eql(['status'])
+  })
+
+  it('replaces a stored payment with a newer one of the same order', () => {
+    const newer: StandardTx = {
+      ...storedTx,
+      depositAmount: 999,
+      paymentType: null,
+      timestamp: storedTx.timestamp + 1,
+      rawTx: { id: 'b' }
+    }
+    const stored = { ...storedTx, rawTx: { id: 'a' } }
+    const { tx, changedFields, lostTx } = planTxUpdate(stored, newer, getId)
+    expect(changedFields).to.eql(['rawTx'])
+    expect(tx).to.equal(newer)
+    expect(lostTx).to.equal(stored)
+  })
+
+  it('compares creation times when the stored payment names no id', () => {
+    const fresh = (seconds: number): StandardTx => ({
+      ...storedTx,
+      status: 'refunded',
+      timestamp: storedTx.timestamp + seconds,
+      rawTx: { id: 'a' }
+    })
+    const older = fresh(-3600)
+    const newer = fresh(3600)
+    const same = fresh(-0.5)
+
+    const olderPlan = planTxUpdate(storedTx, older, getId)
+    expect(olderPlan.changedFields).to.eql([])
+    expect(olderPlan.lostTx).to.equal(older)
+
+    const newerPlan = planTxUpdate(storedTx, newer, getId)
+    expect(newerPlan.tx).to.equal(newer)
+    expect(newerPlan.lostTx).to.equal(storedTx)
+
+    const samePlan = planTxUpdate(storedTx, same, getId)
+    expect(samePlan.changedFields).to.eql(['status'])
+    expect(samePlan.lostTx).to.equal(undefined)
+  })
+
   it('does not rewrite a stored order whose re-read lost its chains', () => {
     const { tx, changedFields } = planTxUpdate(storedTx, degradedTx)
 
@@ -164,6 +230,78 @@ describe('planTxUpdate payment types', () => {
       { ...storedTx, paymentType: null }
     )
     expect(changedFields).to.deep.equal([])
+  })
+})
+
+describe('keepNewestPerOrder', () => {
+  it('keeps the newest of an order without regard to case', () => {
+    const older = { ...storedTx, orderId: 'ABC', timestamp: 1 }
+    const newer = { ...storedTx, orderId: 'abc', timestamp: 2 }
+    const other = { ...storedTx, orderId: 'other', timestamp: 0 }
+
+    for (const input of [
+      [older, newer, other],
+      [newer, older, other]
+    ]) {
+      const { transactions, replaced } = keepNewestPerOrder(input)
+      expect(transactions).to.have.members([newer, other])
+      expect(replaced).to.deep.equal([older])
+    }
+  })
+
+  it('keeps the first of two equal timestamps', () => {
+    const first = { ...storedTx }
+    const second: StandardTx = { ...storedTx, status: 'refunded' }
+    const again = { ...storedTx }
+    const { transactions, replaced } = keepNewestPerOrder([
+      first,
+      second,
+      again
+    ])
+    expect(transactions).to.deep.equal([first])
+    expect(transactions[0]).to.equal(first)
+    expect(replaced).to.deep.equal([second])
+  })
+})
+
+describe('findLostPayments', () => {
+  it('leaves out a payment that was read twice', () => {
+    const makeTx = (id?: string): StandardTx => ({ ...storedTx, rawTx: { id } })
+    const other = makeTx('b')
+    const unknown = makeTx()
+    expect(
+      findLostPayments([makeTx('a'), other, unknown], [makeTx('a')], getId)
+    ).to.eql([other, unknown])
+  })
+})
+
+describe('describeLostPayments', () => {
+  const lost = (orderId: string, id?: string): StandardTx => ({
+    ...storedTx,
+    orderId,
+    rawTx: { id }
+  })
+
+  it('names the payments, and the order of one without an id', () => {
+    const out = describeLostPayments(
+      [lost('x', 'a'), lost('y')],
+      new Set(),
+      getId
+    )
+    expect(out).to.include('2 payment(s) not kept')
+    expect(out).to.include('a (order x), no payment id (order y)')
+  })
+
+  it('says nothing when no payment was lost', () => {
+    expect(describeLostPayments([], new Set(), getId)).to.equal(undefined)
+  })
+
+  it('names a payment once, though the run read it and replaced it', () => {
+    const reported = new Set<string>()
+    const both = [lost('X', 'a'), lost('x', 'a')]
+    const out = describeLostPayments(both, reported, getId)
+    expect(out).to.include('1 payment(s) not kept')
+    expect(describeLostPayments(both, reported, getId)).to.equal(undefined)
   })
 })
 

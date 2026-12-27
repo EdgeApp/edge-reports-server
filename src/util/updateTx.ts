@@ -1,4 +1,4 @@
-import { StandardTx } from '../types'
+import { PartnerPlugin, StandardTx } from '../types'
 
 /**
  * List the tracked fields that differ between a stored order and a fresh
@@ -73,21 +73,115 @@ export function keepKnownChainFields<T extends StandardTx>(
   return out
 }
 
+// Documents from a partner's older API may name no payment. A creation time this
+// close is then the same payment, since two APIs can round it differently.
+const SAME_PAYMENT_SECONDS = 60
+const MAX_NAMED_PAYMENTS = 10
+
 /**
  * Decide how a fresh read of an order updates its stored doc. Returns the
  * order to write and the tracked fields that changed; no changed fields
  * means the stored doc is left as is. A payment type this read could not map
- * keeps its stored value, as unknown chain fields do.
+ * keeps its stored value, as unknown chain fields do. When `getPaymentId` tells
+ * the two apart as different payments of the order, the newer one is kept whole
+ * and the other one is returned as `lostTx`.
  */
 export function planTxUpdate<T extends StandardTx>(
   storedTx: StandardTx,
-  newTx: T
-): { tx: T; changedFields: string[] } {
+  newTx: T,
+  getPaymentId?: PartnerPlugin['getPaymentId']
+): { tx: T; changedFields: string[]; lostTx?: StandardTx } {
+  const storedId = getPaymentId?.(storedTx.rawTx)
+  const newId = getPaymentId?.(newTx.rawTx)
+  const secondsApart = Math.abs(newTx.timestamp - storedTx.timestamp)
+  const isOtherPayment =
+    newId != null &&
+    (storedId != null
+      ? storedId !== newId
+      : secondsApart > SAME_PAYMENT_SECONDS)
+  if (isOtherPayment) {
+    return newTx.timestamp > storedTx.timestamp
+      ? { tx: newTx, changedFields: ['rawTx'], lostTx: storedTx }
+      : { tx: newTx, changedFields: [], lostTx: newTx }
+  }
   const tx = keepKnownChainFields(storedTx, {
     ...newTx,
     paymentType: newTx.paymentType ?? storedTx.paymentType
   })
   return { tx, changedFields: checkUpdateTx(storedTx, tx) }
+}
+
+/**
+ * Keep the newest transaction of each order, since the database holds one
+ * document per lowercased order id. On equal timestamps the first one stays. An
+ * identical second read of one is left out of `replaced`.
+ */
+export function keepNewestPerOrder(
+  transactions: StandardTx[]
+): { transactions: StandardTx[]; replaced: StandardTx[] } {
+  const newest = new Map<string, StandardTx>()
+  const replaced: StandardTx[] = []
+  for (const tx of transactions) {
+    const key = tx.orderId.toLowerCase()
+    const other = newest.get(key)
+    if (other == null) {
+      newest.set(key, tx)
+    } else if (tx.timestamp > other.timestamp) {
+      newest.set(key, tx)
+      replaced.push(other)
+    } else if (
+      tx.timestamp !== other.timestamp ||
+      checkUpdateTx(other, tx).length > 0
+    ) {
+      replaced.push(tx)
+    }
+  }
+  return { transactions: Array.from(newest.values()), replaced }
+}
+
+/**
+ * The replaced transactions that are other payments than the one kept for their
+ * order. A payment read twice in one run is not lost.
+ */
+export function findLostPayments(
+  replaced: StandardTx[],
+  kept: StandardTx[],
+  getPaymentId?: PartnerPlugin['getPaymentId']
+): StandardTx[] {
+  if (replaced.length === 0) return []
+  const keptIds = new Set(kept.map(tx => getPaymentId?.(tx.rawTx)))
+  return replaced.filter(tx => {
+    const id = getPaymentId?.(tx.rawTx)
+    return id == null || !keptIds.has(id)
+  })
+}
+
+/**
+ * Describes payments that lost their order's document to a newer payment. Adds
+ * them to `reported`, and leaves out the ones it already holds.
+ */
+export function describeLostPayments(
+  allLostTxs: StandardTx[],
+  reported: Set<string>,
+  getPaymentId?: PartnerPlugin['getPaymentId']
+): string | undefined {
+  const lostTxs = allLostTxs.filter(tx => {
+    const orderId = tx.orderId.toLowerCase()
+    const key = getPaymentId?.(tx.rawTx) ?? `${orderId}:${tx.timestamp}`
+    if (reported.has(key)) return false
+    reported.add(key)
+    return true
+  })
+  if (lostTxs.length === 0) return
+  const names = lostTxs
+    .slice(0, MAX_NAMED_PAYMENTS)
+    .map(tx => {
+      const id = getPaymentId?.(tx.rawTx) ?? 'no payment id'
+      return `${id} (order ${tx.orderId})`
+    })
+    .join(', ')
+  const more = lostTxs.length > MAX_NAMED_PAYMENTS ? ', ...' : ''
+  return `${lostTxs.length} payment(s) not kept, a newer payment has the same order id: ${names}${more}`
 }
 
 type ChainFields = Pick<

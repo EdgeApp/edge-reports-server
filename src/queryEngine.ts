@@ -55,6 +55,7 @@ import {
   asProgressSettings,
   DbTx,
   DisablePartnerQuery,
+  PartnerPlugin,
   ScopedLog,
   StandardTx
 } from './types'
@@ -64,7 +65,12 @@ import {
   promiseTimeout,
   standardizeNames
 } from './util'
-import { planTxUpdate } from './util/updateTx'
+import {
+  describeLostPayments,
+  findLostPayments,
+  keepNewestPerOrder,
+  planTxUpdate
+} from './util/updateTx'
 
 const nanoDb = nano(config.couchDbFullpath)
 
@@ -212,12 +218,15 @@ export async function queryEngine(): Promise<void> {
   }
 }
 
+/** Adds the payments that lose their order's document to `lostTxs`. */
 const filterAddNewTxs = async (
   pluginId: string,
   dbTransactions: nano.DocumentScope<StandardTx>,
   docIds: string[],
   transactions: StandardTx[],
-  log: ScopedLog
+  log: ScopedLog,
+  lostTxs: StandardTx[],
+  getPaymentId?: PartnerPlugin['getPaymentId']
 ): Promise<void> => {
   if (docIds.length < 1 || transactions.length < 1) return
   const queryResults = await dbTransactions.fetch(
@@ -253,7 +262,12 @@ const filterAddNewTxs = async (
     } else {
       // Chain fields this read left unknown keep their stored values, so a
       // degraded run neither counts as a change nor erases a known chain.
-      const { tx: updatedTx, changedFields } = planTxUpdate(queryResult.doc, tx)
+      const { tx: updatedTx, changedFields, lostTx } = planTxUpdate(
+        queryResult.doc,
+        tx,
+        getPaymentId
+      )
+      if (lostTx != null) lostTxs.push(lostTx)
       if (changedFields.length > 0) {
         const oldStatus = queryResult.doc?.status
         const newStatus = updatedTx.status
@@ -284,11 +298,23 @@ const filterAddNewTxs = async (
   }
 }
 
+// Every run re-reads its lookback, and would report the same dropped payments
+// for as long as it covers them. Holds the reported ones by app and partner.
+const reportedDrops = new Map<string, Set<string>>()
+
+/**
+ * Adds the payments that lose their order's document to a newer payment to
+ * `lostTxs` as it finds them, so the caller has them even when a write fails.
+ */
 async function insertTransactions(
-  transactions: StandardTx[],
+  allTransactions: StandardTx[],
   pluginId: string,
-  log: ScopedLog
-): Promise<any> {
+  log: ScopedLog,
+  lostTxs: StandardTx[],
+  getPaymentId?: PartnerPlugin['getPaymentId']
+): Promise<void> {
+  const { transactions, replaced } = keepNewestPerOrder(allTransactions)
+  lostTxs.push(...findLostPayments(replaced, transactions, getPaymentId))
   const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
     'reports_transactions'
   )
@@ -304,11 +330,27 @@ async function insertTransactions(
     if (docIds.length < BULK_FETCH_SIZE) continue
 
     log(`[insertTransactions] ${startIndex} to ${i} of ${transactions.length}`)
-    await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
+    await filterAddNewTxs(
+      pluginId,
+      dbTransactions,
+      docIds,
+      transactions,
+      log,
+      lostTxs,
+      getPaymentId
+    )
     docIds = []
     startIndex = i + 1
   }
-  await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
+  await filterAddNewTxs(
+    pluginId,
+    dbTransactions,
+    docIds,
+    transactions,
+    log,
+    lostTxs,
+    getPaymentId
+  )
 }
 
 interface RunPluginParams {
@@ -322,6 +364,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
   const start = Date.now()
   const log = createScopedLog(app.appId, partnerId)
   let errorText = ''
+  // Reported at the end of the run, also when a later step throws
+  const problems: string[] = []
   try {
     // obtains function that corresponds to current pluginId
     const plugin = plugins.find(plugin => plugin.pluginId === pluginId)
@@ -372,15 +416,40 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     )
     if (result.error == null) {
       log(`[runPlugin] Successful query`)
+    } else {
+      problems.push(result.error)
     }
 
-    await promiseTimeout(
-      'insertTransactions',
-      insertTransactions(result.transactions, `${app.appId}_${partnerId}`, log),
-      log
-    ).catch(e => {
-      throw new Error(`Error inserting transactions: ${String(e)}`)
-    })
+    if (result.transactions.length > 0) {
+      const appPartnerId = `${app.appId}_${partnerId}`
+      const lostTxs: StandardTx[] = []
+      try {
+        await promiseTimeout(
+          'insertTransactions',
+          insertTransactions(
+            result.transactions,
+            appPartnerId,
+            log,
+            lostTxs,
+            plugin.getPaymentId
+          ),
+          log
+        )
+      } catch (error) {
+        throw new Error(`Error inserting transactions: ${String(error)}`)
+      } finally {
+        const reported = reportedDrops.get(appPartnerId) ?? new Set()
+        reportedDrops.set(appPartnerId, reported)
+        const lostError = describeLostPayments(
+          lostTxs,
+          reported,
+          plugin.getPaymentId
+        )
+        // Without payment ids, a repeated order may be one payment read twice
+        if (lostError != null && plugin.getPaymentId == null) log(lostError)
+        else if (lostError != null) problems.push(lostError)
+      }
+    }
     progressSettings.progressCache = result.settings
     progressSettings._id = progressCacheFileName
 
@@ -408,8 +477,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
         throw new Error(`Error inserting progress: ${String(e)}`)
       }
     }
-    if (result.error != null) {
-      errorText = `[runPlugin] ${partnerId} Error: ${result.error}`
+    if (problems.length > 0) {
+      errorText = `[runPlugin] ${partnerId} Error: ${problems.join('; ')}`
       log.error(errorText)
       return errorText
     }
@@ -420,7 +489,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     log(successfulCompletionMessage)
     return successfulCompletionMessage
   } catch (e) {
-    errorText = `[runPlugin] ${partnerId} Error: ${String(e)}`
+    problems.push(String(e))
+    errorText = `[runPlugin] ${partnerId} Error: ${problems.join('; ')}`
     log.error(errorText)
     return errorText
   }
