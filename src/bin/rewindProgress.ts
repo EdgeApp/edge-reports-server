@@ -16,9 +16,9 @@ import { datelog } from '../util'
  * would overwrite the rewind.
  *
  * The rewind is a backfill because insertTransactions rewrites an existing
- * order doc when a re-read changes its status, txids, chain pluginIds, EVM
- * chain ids or tokenIds (checkUpdateTx), and inserts orders that were skipped
- * before. Each plugin also re-reads its own lookback window before the cursor.
+ * order doc when a re-read changes its status, txids, payment type, chain
+ * pluginIds, EVM chain ids or tokenIds (checkUpdateTx), and inserts orders that
+ * were skipped before. Each plugin also re-reads its own lookback window before the cursor.
  */
 
 const nanoDb = nano(config.couchDbFullpath)
@@ -33,28 +33,36 @@ interface Rewind {
 }
 
 /**
- * Most plugins keep `latestIsoDate`. Changelly walks newest-first by offset
- * and stops at `latestTimeStamp` (seconds), so it takes a timestamp and a
- * reset walk instead.
+ * Most plugins keep `latestIsoDate`. These keep a timestamp in seconds under
+ * `key`. Changelly walks newest-first by offset, so it also takes a reset walk.
+ * Simplex forgets which problems it reported, so the re-read names what is left,
+ * and where it stopped inside a window, so the re-read covers all of it.
  */
+const secondsCursors: {
+  [partnerId: string]: { key: string; reset: Record<string, unknown> }
+} = {
+  changelly: {
+    key: 'latestTimeStamp',
+    reset: { firstAttempt: false, offset: 0 }
+  },
+  simplex: { key: 'lastTimestamp', reset: { reported: {}, resume: undefined } }
+}
+
 function rewindCursor(
   partnerId: string,
   progressCache: Record<string, unknown>,
   target: Date
 ): Rewind | undefined {
-  if (partnerId === 'changelly') {
-    const current = asTimestampCursor(progressCache.latestTimeStamp)
+  const secondsCursor = secondsCursors[partnerId]
+  if (secondsCursor != null) {
+    const { key, reset } = secondsCursor
+    const current = asTimestampCursor(progressCache[key])
     const targetSeconds = Math.floor(target.getTime() / 1000)
     if (current == null || current <= targetSeconds) return
     return {
-      before: `latestTimeStamp=${current}`,
-      after: `latestTimeStamp=${targetSeconds}`,
-      progressCache: {
-        ...progressCache,
-        latestTimeStamp: targetSeconds,
-        firstAttempt: false,
-        offset: 0
-      }
+      before: `${key}=${current}`,
+      after: `${key}=${targetSeconds}`,
+      progressCache: { ...progressCache, [key]: targetSeconds, ...reset }
     }
   }
 

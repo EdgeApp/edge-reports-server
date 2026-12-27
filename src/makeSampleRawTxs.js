@@ -487,19 +487,35 @@ const rawTxs = {
     quoteId: '1a618edd-f0f3-4c31-9f84-a0555e6974dc'
   },
   simplex: {
-    transaction_id: 'f64b5e50-d935-11ea-b358-ed6259933d55',
-    created_at: 1596863644.775,
-    status_name: 'refunded',
-    currency: 'USD',
-    fiat_total_amount: '100.0000',
-    amount_usd: '100.0000',
-    amount_crypto: '0.007508240000000000',
-    crypto_currency: 'BTC',
-    amount_fee_in_crypto: '0.000100000000000000',
-    crypto_fee_currency: 'BTC',
-    order_id: '01c9d33e-a3c6-436c-8d8d-a0d6d61734e8',
-    ref_id: null,
-    original_http_ref_url: 'https://www.edgesecure.co/'
+    payment_id: '3fa85224-5717-4562-b3fc-2c963f66afa6',
+    created_at: '2024-10-14T12:24:19.719Z',
+    payment_status: 'approved',
+    blockchain_txn_id:
+      'c8358813047e32a24ab88dbeed5452a81f3cbdb299bc33dc603fe07c',
+    network_fee: {
+      amount: 0.0045,
+      currency: 'BTC'
+    },
+    payment_method: 'credit_card',
+    fiat_total: {
+      amount: 123.45,
+      amount_usd: 200.5,
+      currency: 'GBP'
+    },
+    crypto_total: {
+      amount: 0.0036443,
+      currency: 'BTC'
+    },
+    crypto_fee_total: {
+      amount: 0.0045,
+      currency: 'BTC'
+    },
+    references: {
+      tracking_reference_id: 'tracking1',
+      original_http_ref_url: 'https://url.com',
+      order_id: 'order1'
+    },
+    country: 'GB'
   },
   switchain: {
     id: 'e716f11d-2dce-3e87-8006-44173cbaa8e5',
