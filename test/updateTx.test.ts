@@ -137,6 +137,36 @@ describe('planTxUpdate', () => {
   })
 })
 
+describe('planTxUpdate payment types', () => {
+  it('fills a payment type the stored order lacks', () => {
+    for (const paymentType of [null, undefined]) {
+      const { tx, changedFields } = planTxUpdate(
+        { ...storedTx, paymentType },
+        { ...storedTx, paymentType: 'credit' }
+      )
+      expect(changedFields).to.deep.equal(['paymentType'])
+      expect(tx.paymentType).to.equal('credit')
+    }
+  })
+
+  it('keeps a stored payment type the re-read could not map', () => {
+    const { tx, changedFields } = planTxUpdate(
+      { ...storedTx, paymentType: 'credit' },
+      { ...storedTx, status: 'refunded', paymentType: null }
+    )
+    expect(changedFields).to.deep.equal(['status'])
+    expect(tx.paymentType).to.equal('credit')
+  })
+
+  it('treats a null and a missing payment type as equal', () => {
+    const { changedFields } = planTxUpdate(
+      { ...storedTx, paymentType: undefined },
+      { ...storedTx, paymentType: null }
+    )
+    expect(changedFields).to.deep.equal([])
+  })
+})
+
 describe('missingChainFields', () => {
   it('fills only the chain fields a stored order is missing', () => {
     const fill = missingChainFields(

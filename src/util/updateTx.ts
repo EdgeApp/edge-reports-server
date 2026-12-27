@@ -29,6 +29,10 @@ export const checkUpdateTx = (
   for (const field of fields) {
     if (oldTx[field] !== newTx[field]) changedFields.push(field)
   }
+  // A missing payment type and a null one both mean unknown
+  if ((oldTx.paymentType ?? null) !== (newTx.paymentType ?? null)) {
+    changedFields.push('paymentType')
+  }
   return changedFields
 }
 
@@ -72,13 +76,17 @@ export function keepKnownChainFields<T extends StandardTx>(
 /**
  * Decide how a fresh read of an order updates its stored doc. Returns the
  * order to write and the tracked fields that changed; no changed fields
- * means the stored doc is left as is.
+ * means the stored doc is left as is. A payment type this read could not map
+ * keeps its stored value, as unknown chain fields do.
  */
 export function planTxUpdate<T extends StandardTx>(
   storedTx: StandardTx,
   newTx: T
 ): { tx: T; changedFields: string[] } {
-  const tx = keepKnownChainFields(storedTx, newTx)
+  const tx = keepKnownChainFields(storedTx, {
+    ...newTx,
+    paymentType: newTx.paymentType ?? storedTx.paymentType
+  })
   return { tx, changedFields: checkUpdateTx(storedTx, tx) }
 }
 
