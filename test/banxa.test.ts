@@ -349,6 +349,7 @@ describe('runPlugin with the Banxa plugin', () => {
 
   // Stands in for both Couch and Banxa, since runPlugin talks to them directly
   let progressDoc: { progressCache: { latestIsoDate: string } } | undefined
+  let malformedProgress: unknown
   let progressSaves: number
   let orderRequests: number
   let orderStatus: (requestIndex: number) => number
@@ -361,6 +362,7 @@ describe('runPlugin with the Banxa plugin', () => {
   let settingsStatus: number
   let appDocs: unknown[] | undefined
   let volumeStatus: number
+  let settingsDoc: unknown
   let volumeQueries: Array<{ url: string; limit: number }>
 
   before(async function() {
@@ -421,9 +423,9 @@ describe('runPlugin with the Banxa plugin', () => {
           send(200, { docs: appDocs })
         }
       } else if (url.startsWith('/reports_settings')) {
-        send(settingsStatus, {
-          error: settingsStatus === 404 ? 'not_found' : 'unavailable'
-        })
+        if (settingsStatus === 200) send(200, settingsDoc)
+        else if (settingsStatus === 404) send(404, { error: 'not_found' })
+        else send(settingsStatus, { error: 'unavailable' })
       } else if (!url.startsWith('/reports_progresscache')) {
         const requestIndex = orderRequests++
         const status = orderStatus(requestIndex)
@@ -436,7 +438,8 @@ describe('runPlugin with the Banxa plugin', () => {
       } else if (request.method === 'GET') {
         if (progressReadStatus !== 200) {
           send(progressReadStatus, { error: 'unavailable' })
-        } else if (progressDoc == null) send(404, { error: 'not_found' })
+        } else if (malformedProgress != null) send(200, malformedProgress)
+        else if (progressDoc == null) send(404, { error: 'not_found' })
         else send(200, progressDoc)
       } else {
         let body = ''
@@ -481,7 +484,9 @@ describe('runPlugin with the Banxa plugin', () => {
     storedDocs = []
     bulkError = false
     progressReadStatus = 200
+    malformedProgress = undefined
     settingsStatus = 404
+    settingsDoc = undefined
     appDocs = undefined
     volumeStatus = 200
     volumeQueries = []
@@ -615,6 +620,27 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(result.newDocs).to.equal(0)
     })
 
+    it('fails without a query when progress is malformed', async () => {
+      malformedProgress = { _id: 'edge:banxa', progressCache: 'oops' }
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.include('Malformed progress document')
+      expect(orderRequests).to.equal(0)
+      expect(progressSaves).to.equal(0)
+    })
+
+    it('fails without a query when progress cannot be read', async () => {
+      startProgressAt(daysAgo(1))
+      progressReadStatus = 500
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.include('Error fetching progress')
+      expect(orderRequests).to.equal(0)
+      expect(progressSaves).to.equal(0)
+    })
+
     it('counts new transactions but not updates to stored ones', async () => {
       startProgressAt(daysAgo(1))
       orderStatus = () => 200
@@ -664,6 +690,39 @@ describe('runPlugin with the Banxa plugin', () => {
       const lines = monitor.drain()
       expect(lines).to.have.length(1)
       expect(lines[0]).to.include('loop failed 3 runs in a row')
+    })
+
+    it('fails the loop when the disabled partners cannot be read', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      settingsStatus = 500
+
+      for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+
+      expect(monitor.drain()[0]).to.include('Cannot read disablePartnerQuery')
+      expect(orderRequests).to.equal(0)
+    })
+
+    it('fails the loop when the disabled partners are malformed', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      settingsStatus = 200
+      settingsDoc = { plugins: { banxa: 'yes' } }
+
+      for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+
+      expect(monitor.drain()[0]).to.include('Cannot read disablePartnerQuery')
+      expect(orderRequests).to.equal(0)
+    })
+
+    it('skips a partner the settings switch off', async () => {
+      appDocs = [banxaParams().app]
+      settingsStatus = 200
+      settingsDoc = { appPartners: { edge_banxa: true } }
+
+      await runMonitoredQueryLoop(makeMonitor())
+
+      expect(orderRequests).to.equal(0)
     })
 
     it('reports partner failures and recoveries by partner key', async () => {

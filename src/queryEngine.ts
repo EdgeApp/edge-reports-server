@@ -1,4 +1,5 @@
 import { Semaphore } from 'async-mutex'
+import { asMaybe, asObject, asValue } from 'cleaners'
 import nano from 'nano'
 
 import { IngestionMonitor, LOOP_KEY, QueryOutcome } from './alerts'
@@ -206,20 +207,24 @@ const checkVolume = async (
   })
 }
 
+/** Couch names a missing document in the `error` field of what nano throws. */
+const asNotFoundError = asObject({ error: asValue('not_found') })
+const isNotFound = (error: unknown): boolean =>
+  asMaybe(asNotFoundError)(error) != null
+
+/** Reads which partners are switched off. A missing document means none. */
+const getDisablePartnerQuery = async (): Promise<DisablePartnerQuery> => {
+  try {
+    return asDisablePartnerQuery(await dbSettings.get('disablePartnerQuery'))
+  } catch (e) {
+    if (isNotFound(e)) return { plugins: {}, appPartners: {} }
+    throw new Error(`Cannot read disablePartnerQuery: ${String(e)}`)
+  }
+}
+
 /** Queries every partner of every app once. */
 async function runQueryLoop(monitor: IngestionMonitor): Promise<void> {
-  let disablePartnerQuery: DisablePartnerQuery = {
-    plugins: {},
-    appPartners: {}
-  }
-  try {
-    const disablePartnerQueryDoc = await dbSettings.get('disablePartnerQuery')
-    if (disablePartnerQueryDoc != null) {
-      disablePartnerQuery = asDisablePartnerQuery(disablePartnerQueryDoc)
-    }
-  } catch (e) {
-    datelog('Error getting disablePartnerQuery', e)
-  }
+  const disablePartnerQuery = await getDisablePartnerQuery()
   // get the contents of all reports_apps docs
   const query = {
     selector: {
@@ -440,24 +445,19 @@ export async function runPluginDetailed(
     log(`[runPlugin] Starting with plugin:${pluginId}`)
     const progressCacheFileName = `${app.appId.toLowerCase()}:${partnerId}`
     const out = await dbProgress.get(progressCacheFileName).catch(e => {
-      if (e.error != null && e.error === 'not_found') {
+      if (isNotFound(e)) {
         log(`[runPlugin] Previous Progress Record Not Found`)
-        return {}
-      } else {
-        log.error('[runPlugin] Error fetching progress', e)
+        return { progressCache: {} }
       }
+      // Starting over from empty progress would re-query the full history
+      throw new Error(`Error fetching progress: ${String(e)}`)
     })
 
-    // initialize progress settings if unrecognized format
     let progressSettings: ReturnType<typeof asProgressSettings>
     try {
       progressSettings = asProgressSettings(out)
     } catch (e) {
-      progressSettings = {
-        progressCache: {},
-        _id: undefined,
-        _rev: undefined
-      }
+      throw new Error(`Malformed progress document: ${String(e)}`)
     }
 
     // set apiKeys and settings for use in partner's function
