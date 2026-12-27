@@ -249,6 +249,7 @@ describe('walkChangellyTxs', () => {
     expect(errors).to.have.length(1)
     expect(errors[0]).to.include('skipping unprocessable order')
     expect(errors[0]).to.include('cl-bad')
+    expect(errors[0]).to.not.include('1785000000')
     expect(result.error).to.equal(undefined)
   })
 

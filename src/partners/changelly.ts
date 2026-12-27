@@ -18,7 +18,7 @@ import {
   ScopedLog,
   StandardTx
 } from '../types'
-import { safeParseFloat } from '../util'
+import { describeRawTx, safeParseFloat } from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -365,7 +365,7 @@ export async function walkChangellyTxs(
             log.error(
               `Changelly: skipping unprocessable order, ingestion continues: ${String(
                 e
-              )}: ${JSON.stringify(rawTx)}`
+              )}: ${describeRawTx(rawTx)}`
             )
             continue
           }

@@ -17,7 +17,7 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { smartIsoDateFromTimestamp } from '../util'
+import { describeRawTx, smartIsoDateFromTimestamp } from '../util'
 import { EdgeTokenId } from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
@@ -260,7 +260,7 @@ export function processBitrefillTx(
   try {
     tx = asBitrefillTx(rawTx)
   } catch (e) {
-    throw new Error(`${String(e)}: ${JSON.stringify(rawTx)}`)
+    throw new Error(`${String(e)}: ${describeRawTx(rawTx)}`)
   }
   const { isoDate, timestamp } = smartIsoDateFromTimestamp(tx.invoiceTime)
   const countryCode = countryCodeMap[tx.country]
