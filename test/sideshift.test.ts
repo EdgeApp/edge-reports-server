@@ -371,6 +371,13 @@ describe('defaultFetchSideshiftOrders', function() {
     expect(message).to.contain('Account PRIMARY failed: 401 Bad signature')
   })
 
+  it('keeps the message of a failure without a code', async function() {
+    const { message } = await getFailure(async () => {
+      throw new Error('maximum redirect reached')
+    })
+    expect(message).to.contain('maximum redirect reached')
+  })
+
   it('quotes the reply when the coin list fails', async function() {
     fetchModule.default = async () =>
       new nodeFetch.Response('Try later', { status: 503 })
