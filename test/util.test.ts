@@ -7,7 +7,7 @@ import {
   movingAveDataSort,
   sevenDayDataMerge
 } from '../src/demo/clientUtil'
-import { redactError, redactSecrets } from '../src/util'
+import { createScopedLog, redactError, redactSecrets } from '../src/util'
 import { fixtures } from './utilFixtures.js'
 
 // add case with 1, 2, 3, 4 month bucket
@@ -84,5 +84,28 @@ describe('redactSecrets', () => {
 describe('redactError', () => {
   it('caps a long error', () => {
     expect(redactError('x'.repeat(1000))).to.have.length(303)
+  })
+})
+
+describe('createScopedLog', () => {
+  it('redacts messages, string arguments and errors', () => {
+    const { log: realLog, warn: realWarn, error: realError } = console
+    const logged: unknown[] = []
+    const record = (...args: unknown[]): void => {
+      logged.push(...args)
+    }
+    Object.assign(console, { log: record, warn: record, error: record })
+    try {
+      const log = createScopedLog('edge', 'partner')
+      const url = 'https://a.io/v1?apiKey=secret1'
+      log(`Querying ${url}`)
+      log.warn('Querying', url)
+      log.error('Failed', new Error(`request to ${url} failed`))
+    } finally {
+      Object.assign(console, { log: realLog, warn: realWarn, error: realError })
+    }
+    const text = logged.map(String).join('\n')
+    expect(text).to.include('request to <url a.io> failed')
+    expect(text).to.not.include('secret1')
   })
 })

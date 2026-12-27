@@ -124,6 +124,12 @@ export const redactError = (text: string): string => {
     : redacted
 }
 
+const redactLogArg = (arg: unknown): unknown => {
+  if (typeof arg === 'string') return redactSecrets(arg)
+  if (arg instanceof Error) return redactSecrets(arg.stack ?? String(arg))
+  return arg
+}
+
 /** Datelog for non-partner files. Partners should use the scoped log passed via PluginParams. */
 export const datelog = function(...args: any): void {
   const date = new Date().toISOString()
@@ -131,7 +137,9 @@ export const datelog = function(...args: any): void {
 }
 
 /**
- * Creates a scoped logger that prefixes all messages with ISO date and app_partnerId
+ * Creates a scoped logger that prefixes all messages with ISO date and
+ * app_partnerId. Partners log request URLs and fetch errors that carry their
+ * API keys, so every message is redacted here.
  */
 export const createScopedLog = (
   appId: string,
@@ -141,17 +149,27 @@ export const createScopedLog = (
 
   const log = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.log(date, prefix, message, ...args)
+    console.log(date, prefix, redactSecrets(message), ...args.map(redactLogArg))
   }
 
   log.warn = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.warn(date, prefix, message, ...args)
+    console.warn(
+      date,
+      prefix,
+      redactSecrets(message),
+      ...args.map(redactLogArg)
+    )
   }
 
   log.error = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.error(date, prefix, message, ...args)
+    console.error(
+      date,
+      prefix,
+      redactSecrets(message),
+      ...args.map(redactLogArg)
+    )
   }
 
   return log
@@ -179,7 +197,8 @@ export const retryFetch = async (
       return response
     } catch (e) {
       err = e
-      if (err.code.includes('ETIMEDOUT') === false) {
+      // Errors such as a refused header value have no code
+      if (err.code?.includes('ETIMEDOUT') !== true) {
         throw err
       }
       await snooze(5000 * retries)
