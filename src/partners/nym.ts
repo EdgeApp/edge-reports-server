@@ -336,9 +336,7 @@ export async function queryNym(
   }
 
   if (page >= MAX_PAGES) {
-    log.warn(
-      `NYM hit the ${MAX_PAGES}-page cap; progress is not advanced, so the remainder is re-queried next run`
-    )
+    queryError = `NYM: more than ${MAX_PAGES} pages; progress is held`
   }
 
   const out: PluginResult = {

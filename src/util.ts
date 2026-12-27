@@ -149,6 +149,12 @@ export const getStackFrames = (error: unknown): string | undefined => {
   return frames.length > 0 ? redactLog(frames.join('\n')) : undefined
 }
 
+/** Throws the status and reply of a failed response. */
+export const checkResponse = async (response: Response): Promise<void> => {
+  if (response.ok) return
+  throw new Error(`HTTP ${response.status}: ${await response.text()}`)
+}
+
 /** Datelog for non-partner files. Partners should use the scoped log passed via PluginParams. */
 export const datelog = function(...args: any): void {
   const date = new Date().toISOString()

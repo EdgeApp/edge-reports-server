@@ -8,7 +8,8 @@ import {
   asObject,
   asOptional,
   asString,
-  asUnknown
+  asUnknown,
+  asValue
 } from 'cleaners'
 
 import {
@@ -120,6 +121,10 @@ const asChangellyRawTx = asObject({
 const asChangellyResult = asObject({
   result: asArray(asUnknown)
 })
+const asChangellyError = asObject({
+  error: asObject({ code: asOptional(asNumber), message: asString })
+})
+const asTimeoutError = asObject({ code: asValue('ETIMEDOUT') })
 
 /**
  * Index a getCurrenciesFull response by lowercase ticker (the code orders
@@ -147,48 +152,45 @@ const LIMIT = 300
 const TIMEOUT = 20000
 const QUERY_LOOKBACK = 60 * 60 * 24 * 5 // 5 days
 
-async function getTransactionsPromised(
+/** Asks for one page of orders, retrying a request that times out. */
+export async function getTransactionsPromised(
   changellySDK: any,
   limit: number,
   offset: number,
   currencyFrom: string | undefined,
   address: string | undefined,
   extraId: string | undefined,
-  log: ScopedLog
-): Promise<ReturnType<typeof asChangellyResult>> {
-  let promise
-  let attempt = 1
-  while (true) {
-    const changellyFetch = new Promise((resolve, reject) => {
-      changellySDK.getTransactions(
-        limit,
-        offset,
-        currencyFrom,
-        address,
-        extraId,
-        (err, data) => {
-          if (err != null) {
-            resolve(err.code)
-          } else {
-            resolve(data)
+  log: ScopedLog,
+  timeoutMs: number = TIMEOUT
+): Promise<unknown> {
+  for (let attempt = 1; ; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' })
+          )
+        }, timeoutMs)
+        changellySDK.getTransactions(
+          limit,
+          offset,
+          currencyFrom,
+          address,
+          extraId,
+          (err: unknown, data: unknown) => {
+            if (err != null) reject(err)
+            else resolve(data)
           }
-        }
-      )
-    })
-
-    const timeoutTest = new Promise((resolve, reject) => {
-      setTimeout(resolve, TIMEOUT, 'ETIMEDOUT')
-    })
-
-    promise = await Promise.race([changellyFetch, timeoutTest])
-    if (promise === 'ETIMEDOUT' && attempt <= MAX_ATTEMPTS) {
+        )
+      })
+    } catch (e) {
+      if (asMaybe(asTimeoutError)(e) == null || attempt > MAX_ATTEMPTS) throw e
       log.warn(`Request timed out. Retry attempt: ${attempt}`)
-      attempt++
-      continue
+    } finally {
+      if (timer != null) clearTimeout(timer)
     }
-    break
   }
-  return promise
 }
 
 const CATALOG_ATTEMPTS = 2
@@ -348,6 +350,11 @@ export async function walkChangellyTxs(
     while (!done) {
       log(`Query offset: ${offset}`)
       const result = await fetchPage(offset)
+      const refusal = asMaybe(asChangellyError)(result)
+      if (refusal != null) {
+        const { code, message } = refusal.error
+        throw new Error(`Changelly error ${code ?? 'unknown'}: ${message}`)
+      }
       const txs = asChangellyResult(result).result
       if (txs.length === 0) {
         log(`Done at offset ${offset}`)
@@ -391,7 +398,6 @@ export async function walkChangellyTxs(
     walkComplete = true
   } catch (e) {
     queryError = String(e)
-    log.error(queryError)
   }
   return {
     settings: {

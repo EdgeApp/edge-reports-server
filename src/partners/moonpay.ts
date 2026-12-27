@@ -21,7 +21,7 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { describeRawTx } from '../util'
+import { checkResponse, describeRawTx } from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -274,6 +274,7 @@ export async function queryMoonpay(
           method: 'GET',
           headers
         })
+        await checkResponse(result)
         const txs = asMoonpayResult(await result.json())
 
         const page = processMoonpayTxs(txs, log)
@@ -281,12 +282,7 @@ export async function queryMoonpay(
         skipped += page.skipped
 
         if (txs.length > 0) {
-          log(
-            `sell txs ${txs.length}: ${JSON.stringify(txs.slice(-1)).slice(
-              0,
-              100
-            )}`
-          )
+          log(`sell txs ${txs.length}`)
         }
 
         if (txs.length < PER_REQUEST_LIMIT) {
@@ -303,6 +299,7 @@ export async function queryMoonpay(
           method: 'GET',
           headers
         })
+        await checkResponse(result)
         const txs = asMoonpayResult(await result.json())
         // cryptoTransactionId is a duplicate among other transactions sometimes
         // in bulk update it throws an error for document update conflict because of this.
@@ -311,12 +308,7 @@ export async function queryMoonpay(
         standardTxs.push(...page.standardTxs)
         skipped += page.skipped
         if (txs.length > 0) {
-          log(
-            `buy txs ${txs.length}: ${JSON.stringify(txs.slice(-1)).slice(
-              0,
-              100
-            )}`
-          )
+          log(`buy txs ${txs.length}`)
         }
 
         if (txs.length < PER_REQUEST_LIMIT) {
@@ -338,7 +330,6 @@ export async function queryMoonpay(
     }
   } catch (e) {
     queryError = String(e)
-    log.error(`Error: ${queryError}`)
     log(`Saving progress up until ${queryIsoDate}`)
 
     // Set the latestIsoDate to the queryIsoDate so that the next query will

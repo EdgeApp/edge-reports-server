@@ -242,7 +242,8 @@ export function collectRevolutOrders(
 }
 
 export async function queryRevolut(
-  pluginParams: PluginParams
+  pluginParams: PluginParams,
+  maxPages: number = MAX_PAGES
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const { settings, apiKeys } = asStandardPluginParams(pluginParams)
@@ -285,7 +286,7 @@ export async function queryRevolut(
   let queryError: string | undefined
 
   let page = 0
-  for (; page < MAX_PAGES; page++) {
+  for (; page < maxPages; page++) {
     const url = `${DEFAULT_API_URL}${ORDERS_PATH}?start=${start}&end=${end}&skip=${skip}&limit=${PAGE_LIMIT}`
     try {
       log(`Querying Revolut start:${start} end:${end} skip:${skip}`)
@@ -320,10 +321,8 @@ export async function queryRevolut(
     }
   }
 
-  if (page >= MAX_PAGES) {
-    log.warn(
-      `Revolut hit the ${MAX_PAGES}-page cap; progress is not advanced, so the remainder is re-queried next run`
-    )
+  if (page >= maxPages) {
+    queryError = `Revolut: more than ${maxPages} pages; progress is held`
   }
 
   const standardTxs: StandardTx[] = []

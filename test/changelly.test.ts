@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import { describe, it } from 'mocha'
 
 import {
+  getTransactionsPromised,
   loadChangellyCurrencyMap,
   makeChangellyCurrencyMap,
   processChangellyTx,
@@ -186,6 +187,47 @@ describe('processChangellyTx', () => {
   })
 })
 
+describe('getTransactionsPromised', () => {
+  type Callback = (err: unknown, data?: unknown) => void
+  const query = async (
+    answer: (callback: Callback, call: number) => void
+  ): Promise<{ calls: number; reply?: unknown; error?: string }> => {
+    let calls = 0
+    const sdk = {
+      getTransactions: (...args: unknown[]) => {
+        answer(args[5] as Callback, ++calls)
+      }
+    }
+    const { log } = makeLog()
+    const args = [undefined, undefined, undefined] as const
+    try {
+      const reply = await getTransactionsPromised(sdk, 300, 0, ...args, log, 5)
+      return { calls, reply }
+    } catch (e) {
+      return { calls, error: String(e) }
+    }
+  }
+
+  it('throws the error of a refused request without a retry', async () => {
+    const refusal = Object.assign(new Error('Bad gateway'), { code: 502 })
+    const result = await query(callback => callback(refusal))
+    expect(result).to.deep.equal({ calls: 1, error: 'Error: Bad gateway' })
+  })
+
+  it('asks again after a timeout', async () => {
+    const result = await query((callback, call) => {
+      if (call === 2) callback(null, 'page')
+    })
+    expect(result).to.deep.equal({ calls: 2, reply: 'page' })
+  })
+
+  it('gives up on a request that keeps timing out', async () => {
+    const result = await query(() => undefined)
+    expect(result.calls).to.be.greaterThan(1)
+    expect(result.error).to.equal('Error: Request timed out')
+  })
+})
+
 describe('walkChangellyTxs', () => {
   // A cursor rewound to 2026-06-01 for a backfill.
   const rewound = {
@@ -195,7 +237,7 @@ describe('walkChangellyTxs', () => {
   }
 
   it('keeps a rewound cursor when the walk errors before reaching it', async () => {
-    const { log, errors } = makeLog()
+    const { log } = makeLog()
     const pages: unknown[] = [
       {
         result: [
@@ -203,8 +245,7 @@ describe('walkChangellyTxs', () => {
           makeOrder('cl-mid', 'btc', 'usdt20', 1785000000)
         ]
       },
-      // getTransactionsPromised resolves the SDK error code on failure.
-      -32600
+      { jsonrpc: '2.0', id: 'x', error: { code: -32600, message: 'Denied' } }
     ]
     const result = await walkChangellyTxs(
       async offset => pages[offset / 300],
@@ -218,8 +259,7 @@ describe('walkChangellyTxs', () => {
       'cl-mid'
     ])
     expect(result.settings.latestTimeStamp).to.equal(1780272000)
-    expect(errors).to.have.length(1)
-    expect(result.error).to.equal(errors[0])
+    expect(result.error).to.include('Changelly error -32600: Denied')
   })
 
   it('skips and logs an unprocessable order and walks past it', async () => {

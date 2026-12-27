@@ -17,6 +17,7 @@ import {
   PluginResult,
   StandardTx
 } from '../types'
+import { checkResponse } from '../util'
 
 const PAGE_LIMIT = 100
 const OFFSET_ROLLBACK = 500
@@ -48,7 +49,6 @@ const asTransakResult = asObject({
 export async function queryTransak(
   pluginParams: PluginParams
 ): Promise<PluginResult> {
-  const { log } = pluginParams
   const standardTxs: StandardTx[] = []
   let queryError: string | undefined
   let apiKey: string
@@ -70,10 +70,10 @@ export async function queryTransak(
     const url = `https://api.transak.com/api/v2/partners/orders/?partnerAPISecret=${apiKey}&limit=${PAGE_LIMIT}&skip=${offset}`
     try {
       const result = await fetch(url)
+      await checkResponse(result)
       resultJSON = asTransakResult(await result.json())
     } catch (e) {
       queryError = String(e)
-      log.error(queryError)
       break
     }
     const txs = resultJSON.response

@@ -11,7 +11,7 @@ import {
 import fetch from 'node-fetch'
 
 import { PartnerPlugin, PluginParams, PluginResult, StandardTx } from '../types'
-import { smartIsoDateFromTimestamp } from '../util'
+import { checkResponse, smartIsoDateFromTimestamp } from '../util'
 
 const asXanpoolTx = asObject({
   id: asString,
@@ -76,6 +76,7 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
       const response = await fetch(
         `https://${apiKey}:${apiSecret}@xanpool.com/api/v2/transactions?pageSize=${LIMIT}&page=${offset}`
       )
+      await checkResponse(response)
       const result = await response.json()
 
       const txs = asXanpoolResult(result).data
@@ -102,7 +103,6 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
     }
   } catch (e) {
     queryError = String(e)
-    log.error(queryError)
   }
   const out = {
     settings: {
