@@ -1,8 +1,15 @@
 import { expect } from 'chai'
-import { describe, it } from 'mocha'
+import { afterEach, describe, it } from 'mocha'
+import * as nodeFetch from 'node-fetch'
 
-import { getSideshiftAccounts, querySideshift } from '../src/partners/sideshift'
-import { ScopedLog, StandardTx } from '../src/types'
+import {
+  defaultFetchSideshiftOrders,
+  getSideshiftAccounts,
+  processSideshiftTx,
+  querySideshift
+} from '../src/partners/sideshift'
+import { StandardTx } from '../src/types'
+import { noopLog } from './noopLog'
 
 // Mirrors QUERY_LOOKBACK in src/partners/sideshift.ts (5 days). The plugin
 // starts each account a lookback window before its cursor.
@@ -20,12 +27,6 @@ interface Captured {
   affiliateId: string
   startTime: number
 }
-
-// Silent logger so test output stays clean; the plugin never branches on it.
-const noopLog: ScopedLog = Object.assign(() => undefined, {
-  warn: () => undefined,
-  error: () => undefined
-})
 
 const makeTx = (orderId: string, isoDate: string): StandardTx => ({
   orderId,
@@ -314,5 +315,91 @@ describe('querySideshift dual-account merge', function() {
     expect(result.settings.accounts.PRIMARY).to.equal(
       '1970-01-01T00:00:00.000Z'
     )
+  })
+})
+
+describe('defaultFetchSideshiftOrders', function() {
+  const fetchModule: { default: unknown } = nodeFetch
+  const originalFetch = fetchModule.default
+  afterEach(function() {
+    fetchModule.default = originalFetch
+  })
+
+  // Runs one failing request, and returns its signature and error text:
+  const getFailure = async (
+    fakeFetch: (url: string) => Promise<nodeFetch.Response>
+  ): Promise<{ message: string; signature: string }> => {
+    let signature = ''
+    fetchModule.default = async (url: string) => {
+      signature = new URL(url).searchParams.get('signature') ?? ''
+      return await fakeFetch(url)
+    }
+    let message = ''
+    await defaultFetchSideshiftOrders(
+      { affiliateId: 'PRIMARY', affiliateSecret: 'sprimary' },
+      0,
+      1
+    ).catch((error: unknown) => {
+      message = String(error)
+    })
+    expect(signature).to.match(/^[0-9a-f]{40,}$/)
+    return { message, signature }
+  }
+
+  it('hides the signature when the network fails', async function() {
+    const { message, signature } = await getFailure(async url => {
+      throw Object.assign(new Error(`request to ${url} failed`), {
+        code: 'ECONNREFUSED'
+      })
+    })
+    expect(message).to.contain('signature=<signature> failed')
+    expect(message).to.not.contain(signature)
+  })
+
+  it('hides the signature when the reply is not JSON', async function() {
+    const { message, signature } = await getFailure(
+      async url => new nodeFetch.Response('<html>', { url })
+    )
+    expect(message).to.contain('signature=<signature>')
+    expect(message).to.not.contain(signature)
+  })
+
+  it('names the account when SideShift refuses the request', async function() {
+    const { message } = await getFailure(
+      async () => new nodeFetch.Response('Bad signature', { status: 401 })
+    )
+    expect(message).to.contain('Account PRIMARY failed: 401 Bad signature')
+  })
+
+  it('quotes the reply when the coin list fails', async function() {
+    fetchModule.default = async () =>
+      new nodeFetch.Response('Try later', { status: 503 })
+    // Move past the lifetime of any list an earlier test cached:
+    const originalNow = Date.now
+    Date.now = () => originalNow() + 1000 * 60 * 60 * 24 * 365
+    let message = ''
+    try {
+      await processSideshiftTx(
+        {
+          id: 'order',
+          status: 'settled',
+          depositAddress: { address: 'deposit' },
+          depositAsset: 'USDC',
+          depositNetwork: 'ethereum',
+          invoiceAmount: '5',
+          settleAddress: { address: 'withdrawal' },
+          settleAmount: '5',
+          settleAsset: 'USDC',
+          settleNetwork: 'base',
+          createdAt: '2026-12-26T00:00:00.000Z'
+        },
+        { settings: {}, apiKeys: {}, log: noopLog }
+      )
+    } catch (error) {
+      message = String(error)
+    } finally {
+      Date.now = originalNow
+    }
+    expect(message).to.contain('Failed to fetch sideshift coins: 503 Try later')
   })
 })

@@ -12,6 +12,7 @@
 - changed: Update Lifi to provide chainId, pluginId, and tokenId
 - changed: Use rates V3 for transactions with pluginId/tokenId
 - fixed: Moonpay by adding Revolut payment type
+- fixed: (SideShift) Affiliate signature shown in network error logs
 - fixed: Use v2 rates API
 
 ## 0.2.0

@@ -317,7 +317,15 @@ export function getSideshiftAccounts(
   return accounts
 }
 
-const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
+/** Network errors quote the URL, and the signature must stay out of the logs. */
+const hideSignature = (error: unknown, signature: string): Error =>
+  new Error(
+    String(error)
+      .split(signature)
+      .join('<signature>')
+  )
+
+export const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
   account,
   startTime,
   now
@@ -328,13 +336,21 @@ const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
     now
   )
   const url = `https://sideshift.ai/api/affiliate/completedOrders?affiliateId=${account.affiliateId}&since=${startTime}&currentTime=${now}&signature=${signature}`
-  const response = await retryFetch(url)
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(text)
+  const fetchOrders = async (): Promise<unknown[]> => {
+    const response = await retryFetch(url)
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(
+        `Account ${account.affiliateId} failed: ${response.status} ${text}`
+      )
+    }
+    const jsonObj = await response.json()
+    return asSideshiftResult(jsonObj)
   }
-  const jsonObj = await response.json()
-  return asSideshiftResult(jsonObj)
+  return await fetchOrders().catch((error: unknown) => {
+    // Reading the body can fail with the URL in the message too:
+    throw hideSignature(error, signature)
+  })
 }
 
 // Queries the completed orders for a single affiliate account, advancing its
