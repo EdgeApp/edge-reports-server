@@ -53,6 +53,7 @@
 - fixed: v2 dashboard custom range inputs show the active range instead of resetting to fixed dates
 - fixed: v2 dashboard Share column bars line up across rows
 - fixed: Stop a failed Banxa query from moving reports progress backward or logging as a success
+- fixed: Hold partner progress when the database refuses an order
 
 ## 0.2.0
 

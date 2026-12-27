@@ -307,14 +307,23 @@ async function runQueryLoop(monitor: IngestionMonitor): Promise<void> {
   }
 }
 
+interface InsertResult {
+  /** Transactions stored that were not stored before. */
+  newDocs: number
+  /** Transactions Couch refused to store. */
+  refusedDocs: number
+}
+
 const filterAddNewTxs = async (
   pluginId: string,
   dbTransactions: nano.DocumentScope<StandardTx>,
   docIds: string[],
   transactions: StandardTx[],
   log: ScopedLog
-): Promise<number> => {
-  if (docIds.length < 1 || transactions.length < 1) return 0
+): Promise<InsertResult> => {
+  if (docIds.length < 1 || transactions.length < 1) {
+    return { newDocs: 0, refusedDocs: 0 }
+  }
   const queryResults = await dbTransactions.fetch(
     { keys: docIds },
     { include_docs: true }
@@ -322,7 +331,8 @@ const filterAddNewTxs = async (
 
   const newDocs: DbTx[] = []
   const newDocIds = new Set<string>()
-  for (const docId of docIds) {
+  // An order listed twice would conflict with itself and look refused
+  for (const docId of new Set(docIds)) {
     const queryResult = queryResults.rows.find(
       doc => 'id' in doc && doc.id === docId && doc.doc != null
     )
@@ -376,20 +386,31 @@ const filterAddNewTxs = async (
       log
     )
     for (const id of refusedIds) newDocIds.delete(id)
+    return { newDocs: newDocIds.size, refusedDocs: refusedIds.length }
   } catch (e) {
     log.error('[filterAddNewTxs] Error doing bulk transaction insert', e)
     throw e
   }
-  return newDocIds.size
 }
 
-/** Stores the transactions and returns how many were not stored before. */
 async function insertTransactions(
   transactions: StandardTx[],
   pluginId: string,
   log: ScopedLog
-): Promise<number> {
-  let newDocCount = 0
+): Promise<InsertResult> {
+  const total: InsertResult = { newDocs: 0, refusedDocs: 0 }
+  const insertBatch = async (docIds: string[]): Promise<void> => {
+    const batch = await filterAddNewTxs(
+      pluginId,
+      dbTransactions,
+      docIds,
+      transactions,
+      log
+    )
+    total.newDocs += batch.newDocs
+    total.refusedDocs += batch.refusedDocs
+  }
+
   let docIds: string[] = []
   let startIndex = 0
   for (let i = 0; i < transactions.length; i++) {
@@ -402,24 +423,12 @@ async function insertTransactions(
     if (docIds.length < BULK_FETCH_SIZE) continue
 
     log(`[insertTransactions] ${startIndex} to ${i} of ${transactions.length}`)
-    newDocCount += await filterAddNewTxs(
-      pluginId,
-      dbTransactions,
-      docIds,
-      transactions,
-      log
-    )
+    await insertBatch(docIds)
     docIds = []
     startIndex = i + 1
   }
-  newDocCount += await filterAddNewTxs(
-    pluginId,
-    dbTransactions,
-    docIds,
-    transactions,
-    log
-  )
-  return newDocCount
+  await insertBatch(docIds)
+  return total
 }
 
 interface RunPluginParams {
@@ -506,13 +515,21 @@ export async function runPluginDetailed(
       log(`[runPlugin] Successful query`)
     }
 
-    newDocs = await promiseTimeout(
+    const inserted = await promiseTimeout(
       'insertTransactions',
       insertTransactions(result.transactions, partnerKey, log),
       log
     ).catch((e: unknown) => {
       throw wrapError('Error inserting transactions', e)
     })
+    newDocs = inserted.newDocs
+    if (inserted.refusedDocs > 0) {
+      // Saving progress would skip the refused transactions for good
+      const refusal = `Couch refused ${inserted.refusedDocs} transaction(s), progress is held`
+      throw new Error(
+        result.error == null ? refusal : `${refusal}; ${result.error}`
+      )
+    }
     progressSettings.progressCache = result.settings
     progressSettings._id = progressCacheFileName
 

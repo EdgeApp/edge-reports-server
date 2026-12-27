@@ -616,6 +616,18 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(progressSaves).to.equal(1)
     })
 
+    it('reports a partner error beside a refused order', async () => {
+      startProgressAt(daysAgo(30))
+      orderStatus = requestIndex => (requestIndex === 0 ? 200 : 401)
+      orderList = () => [makeOrder()]
+      bulkError = true
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.include('Couch refused 1 transaction')
+      expect(result.error).to.include('401')
+    })
+
     it('reports a missing plugin as skipped', async () => {
       const result = await runPluginDetailed({
         ...banxaParams(),
@@ -626,7 +638,7 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(result.error).to.equal(undefined)
     })
 
-    it('reports a logged storage error without a failure', async () => {
+    it('fails and holds progress when Couch refuses an order', async () => {
       startProgressAt(daysAgo(1))
       orderStatus = () => 200
       orderList = requestIndex => (requestIndex === 0 ? [makeOrder()] : [])
@@ -635,8 +647,22 @@ describe('runPlugin with the Banxa plugin', () => {
       const result = await runPluginDetailed(banxaParams())
 
       expect(storedDocs).to.have.length(1)
-      expect(result.error).to.equal(undefined)
+      expect(result.error).to.include('Couch refused 1 transaction')
       expect(result.newDocs).to.equal(0)
+      expect(progressSaves).to.equal(0)
+    })
+
+    it('stores an order listed twice once', async () => {
+      startProgressAt(daysAgo(1))
+      orderStatus = () => 200
+      orderList = requestIndex =>
+        requestIndex === 0 ? [makeOrder(), makeOrder()] : []
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(storedDocs).to.have.length(1)
+      expect(result.newDocs).to.equal(1)
+      expect(result.error).to.equal(undefined)
     })
 
     it('fails without a query when progress is malformed', async () => {
