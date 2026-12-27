@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: HyperCore swaps from Exolix, LetsExchange and LI.FI
+- added: (ChangeNOW, SideShift) HyperEVM swaps
 - changed: Update sideshift plugin with new optional API fields
 - changed: Query both old and new Sideshift affiliate accounts and merge completed orders to preserve full shift history across an affiliate-account rotation
 - changed: Add signature header support to Exolix
@@ -10,6 +12,7 @@
 - changed: Update Lifi to provide chainId, pluginId, and tokenId
 - changed: Use rates V3 for transactions with pluginId/tokenId
 - fixed: Moonpay by adding Revolut payment type
+- fixed: (SideShift) Affiliate signature shown in network error logs
 - fixed: Use v2 rates API
 
 ## 0.2.0

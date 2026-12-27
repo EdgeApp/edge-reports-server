@@ -19,7 +19,12 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, smartIsoDateFromTimestamp, snooze } from '../util'
+import {
+  parseOrderAmount,
+  retryFetch,
+  smartIsoDateFromTimestamp,
+  snooze
+} from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -44,6 +49,7 @@ const SIDESHIFT_NETWORK_TO_PLUGIN_ID: ChainNameToPluginIdMapping = {
   doge: 'dogecoin',
   ethereum: 'ethereum',
   fantom: 'fantom',
+  hyperevm: 'hyperevm',
   litecoin: 'litecoin',
   monad: 'monad',
   monero: 'monero',
@@ -119,7 +125,10 @@ async function fetchSideshiftCoins(): Promise<Map<string, string | null>> {
 
   const response = await retryFetch('https://sideshift.ai/api/v2/coins')
   if (!response.ok) {
-    throw new Error(`Failed to fetch sideshift coins: ${response.status}`)
+    const text = await response.text()
+    throw new Error(
+      `Failed to fetch sideshift coins: ${response.status} ${text}`
+    )
   }
 
   const coins = asSideshiftCoinsResponse(await response.json())
@@ -308,7 +317,15 @@ export function getSideshiftAccounts(
   return accounts
 }
 
-const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
+/** Network errors quote the URL, and the signature must stay out of the logs. */
+const hideSignature = (error: unknown, signature: string): Error =>
+  new Error(
+    String(error)
+      .split(signature)
+      .join('<signature>')
+  )
+
+export const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
   account,
   startTime,
   now
@@ -319,13 +336,21 @@ const defaultFetchSideshiftOrders: FetchSideshiftOrders = async (
     now
   )
   const url = `https://sideshift.ai/api/affiliate/completedOrders?affiliateId=${account.affiliateId}&since=${startTime}&currentTime=${now}&signature=${signature}`
-  const response = await retryFetch(url)
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(text)
+  const fetchOrders = async (): Promise<unknown[]> => {
+    const response = await retryFetch(url)
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(
+        `Account ${account.affiliateId} failed: ${response.status} ${text}`
+      )
+    }
+    const jsonObj = await response.json()
+    return asSideshiftResult(jsonObj)
   }
-  const jsonObj = await response.json()
-  return asSideshiftResult(jsonObj)
+  return await fetchOrders().catch((error: unknown) => {
+    // Reading the body can fail with the URL in the message too:
+    throw hideSignature(error, signature)
+  })
 }
 
 // Queries the completed orders for a single affiliate account, advancing its
@@ -537,7 +562,7 @@ export async function processSideshiftTx(
     depositChainPluginId: depositAsset.chainPluginId,
     depositEvmChainId: depositAsset.evmChainId,
     depositTokenId: depositAsset.tokenId,
-    depositAmount: Number(tx.invoiceAmount),
+    depositAmount: parseOrderAmount(tx.invoiceAmount, tx.id),
     direction: null,
     exchangeType: 'swap',
     paymentType: null,
@@ -547,7 +572,7 @@ export async function processSideshiftTx(
     payoutChainPluginId: payoutAsset.chainPluginId,
     payoutEvmChainId: payoutAsset.evmChainId,
     payoutTokenId: payoutAsset.tokenId,
-    payoutAmount: Number(tx.settleAmount),
+    payoutAmount: parseOrderAmount(tx.settleAmount, tx.id),
     timestamp,
     isoDate,
     usdValue: -1,
