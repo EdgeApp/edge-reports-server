@@ -17,7 +17,7 @@ import {
   PluginResult,
   StandardTx
 } from '../types'
-import { checkResponse } from '../util'
+import { checkResponse, describeRawTx } from '../util'
 
 const PAGE_LIMIT = 100
 const OFFSET_ROLLBACK = 500
@@ -49,6 +49,7 @@ const asTransakResult = asObject({
 export async function queryTransak(
   pluginParams: PluginParams
 ): Promise<PluginResult> {
+  const { log } = pluginParams
   const standardTxs: StandardTx[] = []
   let queryError: string | undefined
   let apiKey: string
@@ -79,9 +80,15 @@ export async function queryTransak(
     const txs = resultJSON.response
 
     for (const rawTx of txs) {
-      if (asPreTransakOrder(rawTx).status === 'COMPLETED') {
-        const standardTx = processTransakTx(rawTx)
-        standardTxs.push(standardTx)
+      // One bad order must not lose the others
+      try {
+        if (asPreTransakOrder(rawTx).status === 'COMPLETED') {
+          standardTxs.push(processTransakTx(rawTx))
+        }
+      } catch (e) {
+        log.error(
+          `Skipping unprocessable order: ${String(e)}: ${describeRawTx(rawTx)}`
+        )
       }
     }
     if (txs.length < PAGE_LIMIT) {

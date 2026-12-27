@@ -18,7 +18,7 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, smartIsoDateFromTimestamp } from '../util'
+import { describeRawTx, retryFetch, smartIsoDateFromTimestamp } from '../util'
 import { createTokenId, EdgeTokenId, tokenTypes } from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
@@ -270,7 +270,15 @@ export async function queryExolix(
 
       const txs = result.data
       for (const rawTx of txs) {
-        const standardTx = processExolixTx(rawTx)
+        // One bad order must not lose the others
+        let standardTx: StandardTx
+        try {
+          standardTx = processExolixTx(rawTx)
+        } catch (e) {
+          const text = `${String(e)}: ${describeRawTx(rawTx)}`
+          log.error(`Skipping unprocessable order: ${text}`)
+          continue
+        }
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate

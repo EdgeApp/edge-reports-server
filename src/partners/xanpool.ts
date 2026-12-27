@@ -11,7 +11,11 @@ import {
 import fetch from 'node-fetch'
 
 import { PartnerPlugin, PluginParams, PluginResult, StandardTx } from '../types'
-import { checkResponse, smartIsoDateFromTimestamp } from '../util'
+import {
+  checkResponse,
+  describeRawTx,
+  smartIsoDateFromTimestamp
+} from '../util'
 
 const asXanpoolTx = asObject({
   id: asString,
@@ -85,7 +89,15 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
         break
       }
       for (const rawTx of txs) {
-        const standardTx = processXanpoolTx(rawTx)
+        // One bad order must not lose the others
+        let standardTx: StandardTx
+        try {
+          standardTx = processXanpoolTx(rawTx)
+        } catch (e) {
+          const text = `${String(e)}: ${describeRawTx(rawTx)}`
+          log.error(`Skipping unprocessable order: ${text}`)
+          continue
+        }
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate

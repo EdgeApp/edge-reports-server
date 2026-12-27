@@ -167,6 +167,79 @@ describe('a partner whose API answers', () => {
     expect(result.error).to.include('HTTP 503: Down for maintenance')
   })
 
+  it('keeps the good Transak orders beside a bad one', async () => {
+    const order = {
+      status: 'COMPLETED',
+      id: 'order1',
+      fiatCurrency: 'EUR',
+      fiatAmount: 100,
+      isBuyOrSell: 'BUY',
+      walletAddress: 'address',
+      cryptoCurrency: 'BTC',
+      cryptoAmount: 0.001,
+      completedAt: latestIsoDate,
+      paymentOptionId: 'upi'
+    }
+    const badOrder = { ...order, id: 'order2', isBuyOrSell: 'GIFT' }
+    reply = JSON.stringify({ response: [badOrder, order] })
+    const result = await transak.queryFunc(params)
+    expect(result.transactions.map(tx => tx.orderId)).to.deep.equal(['order1'])
+    expect(result.error).to.equal(undefined)
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.include('id=order2')
+  })
+
+  it('keeps the good Exolix orders beside a bad one', async () => {
+    const coin = { coinCode: 'BTC', network: 'BTC', contract: null }
+    const order = {
+      id: 'order1',
+      status: 'success',
+      coinFrom: coin,
+      coinTo: coin,
+      amount: 1,
+      amountTo: 1,
+      depositAddress: 'address',
+      withdrawalAddress: 'address',
+      hashIn: { hash: null },
+      hashOut: { hash: null },
+      createdAt: latestIsoDate
+    }
+    const badOrder = { ...order, id: 'order2', amount: null }
+    reply = JSON.stringify({ data: [badOrder, order] })
+    const result = await exolix.queryFunc(params)
+    expect(result.transactions.map(tx => tx.orderId)).to.deep.equal(['order1'])
+    expect(result.error).to.equal(undefined)
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.include('id=order2')
+  })
+
+  it('keeps the good Xanpool orders beside a bad one', async () => {
+    const order = {
+      id: 'order1',
+      type: 'buy',
+      status: 'completed',
+      method: 'paynow',
+      crypto: 1,
+      fiat: 1,
+      total: 1,
+      currency: 'SGD',
+      cryptoCurrency: 'BTC',
+      serviceCharge: 0,
+      cryptoPrice: 1,
+      cryptoPriceUsd: 1,
+      userCountry: 'SG',
+      // Older than the lookback, which ends the walk
+      createdAt: '2020-01-01T00:00:00.000Z'
+    }
+    const badOrder = { ...order, id: 'order2', type: 'gift' }
+    reply = JSON.stringify({ data: [badOrder, order] })
+    const result = await xanpool.queryFunc(params)
+    expect(result.transactions.map(tx => tx.orderId)).to.deep.equal(['order1'])
+    expect(result.error).to.equal(undefined)
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.include('id=order2')
+  })
+
   const bitrefillOrder = {
     status: 'delivered',
     paymentReceived: true,
