@@ -1,11 +1,13 @@
 import { assert, expect } from 'chai'
 import { describe, it } from 'mocha'
+import { Response } from 'node-fetch'
 
 import {
   createQuarterBuckets,
   movingAveDataSort,
   sevenDayDataMerge
 } from '../src/demo/clientUtil'
+import { fetchWithBackoff } from '../src/util'
 import { fixtures } from './utilFixtures.js'
 
 // add case with 1, 2, 3, 4 month bucket
@@ -51,4 +53,22 @@ describe('sevenDayDataMerge', () => {
       assert.deepEqual(actualResult, expectedOutput)
     })
   }
+})
+
+const getMessage = async (promise: Promise<unknown>): Promise<string> =>
+  await promise.then(
+    () => 'no error',
+    (error: unknown) => String(error)
+  )
+
+describe('fetchWithBackoff', () => {
+  it('caps the response body in its error', async () => {
+    const body = `outage ${'x'.repeat(10000)}`
+    const message = await getMessage(
+      fetchWithBackoff(async () => new Response(body, { status: 403 }), 'Oops')
+    )
+    expect(message).to.include('Oops: 403 - outage')
+    expect(message).to.include('(attempt 1)')
+    expect(message.length).to.be.below(400)
+  })
 })

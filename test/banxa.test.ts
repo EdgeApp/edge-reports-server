@@ -176,7 +176,7 @@ describe('queryBanxa', () => {
     expect(io.orderUrls[0]).to.equal(io.orderUrls[1])
     expect(result.transactions.length).to.be.greaterThan(0)
     expect(params.errors).to.deep.equal([])
-    expect(params.warnings).to.have.length(1)
+    expect(params.warnings).to.deep.equal([])
   })
 
   it('gives up on a persistent 5xx after the retry limit', async () => {
@@ -188,7 +188,7 @@ describe('queryBanxa', () => {
     expect(io.orderUrls).to.have.length(5)
     expect(io.snoozes).to.deep.equal([2000, 4000, 6000, 8000])
     expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
-    expect(params.errors[0]).to.include('500 - down')
+    expect(params.errors[0]).to.include('500 - down (attempt 5)')
   })
 
   for (const status of [401, 403]) {

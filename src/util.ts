@@ -176,6 +176,8 @@ export const getStartOfMonthsFromNow = (
 }
 
 const MAX_BACKOFF_ATTEMPTS = 5
+// Enough for an API's own message. An outage page can run to many kilobytes.
+const MAX_ERROR_BODY_LENGTH = 300
 
 /**
  * Retries rate limiting and server errors, calling `makeRequest` again for each
@@ -184,7 +186,6 @@ const MAX_BACKOFF_ATTEMPTS = 5
 export const fetchWithBackoff = async (
   makeRequest: () => Promise<Response>,
   errorPrefix: string,
-  log: ScopedLog,
   pause: typeof snooze = snooze
 ): Promise<Response> => {
   let attempt = 0
@@ -195,16 +196,13 @@ export const fetchWithBackoff = async (
 
     const isTransient = response.status === 429 || response.status >= 500
     if (!isTransient || attempt === MAX_BACKOFF_ATTEMPTS) {
-      const text = await response.text()
-      throw new Error(`${errorPrefix}: ${response.status} - ${text}`)
+      const text = (await response.text()).slice(0, MAX_ERROR_BODY_LENGTH)
+      throw new Error(
+        `${errorPrefix}: ${response.status} - ${text} (attempt ${attempt})`
+      )
     }
 
-    const delay = 2000 * attempt
-    log.warn(
-      `Response code ${response.status}. Retrying after ${delay /
-        1000} second snooze...`
-    )
-    await pause(delay)
+    await pause(2000 * attempt)
   }
 }
 

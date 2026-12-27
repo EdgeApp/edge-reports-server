@@ -161,7 +161,6 @@ async function fetchBanxaCoins(
           }
         }),
       `Failed to fetch Banxa ${orderType} coins`,
-      log,
       io.snooze
     )
 
@@ -419,7 +418,6 @@ export async function queryBanxa(
               io
             ),
           `Failed to fetch Banxa orders from ${startDate}`,
-          log,
           io.snooze
         )
 
