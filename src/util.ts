@@ -91,6 +91,9 @@ export const smartIsoDateFromTimestamp = (
 }
 
 const MAX_ERROR_CHARS = 300
+/** Long enough for a stack, short enough for a logged error page. */
+const MAX_LOG_CHARS = 2000
+const REFUSED_HEADER = ' is not a legal HTTP header value'
 
 /** Names a URL's host only, or nothing when the host cannot be told safely. */
 const describeUrl = (url: string): string => {
@@ -108,26 +111,42 @@ const describeUrl = (url: string): string => {
  * path, query or userinfo, and the header value node-fetch quotes when it
  * refuses one.
  */
-export const redactSecrets = (text: string): string =>
-  text
-    .replace(
-      /[\s\S]* is not a legal HTTP header value/,
-      '<redacted> is not a legal HTTP header value'
-    )
-    .replace(/https?:\/\/[^\s"<>]+/gi, describeUrl)
-
-/** Redacts an error and caps its length, so that it is fit to post. */
-export const redactError = (text: string): string => {
-  const redacted = redactSecrets(text)
-  return redacted.length > MAX_ERROR_CHARS
-    ? `${redacted.slice(0, MAX_ERROR_CHARS)}...`
-    : redacted
+export const redactSecrets = (text: string): string => {
+  // The value can span lines, so everything before the phrase goes
+  const headerEnd = text.lastIndexOf(REFUSED_HEADER)
+  const safeText = headerEnd < 0 ? text : `<redacted>${text.slice(headerEnd)}`
+  return safeText.replace(/https?:\/\/[^\s"<>]+/gi, describeUrl)
 }
 
+const capText = (text: string, maxChars: number): string =>
+  text.length > maxChars ? `${text.slice(0, maxChars)}...` : text
+
+/** Redacts an error and caps its length, so that it is fit to post. */
+export const redactError = (text: string): string =>
+  capText(redactSecrets(text), MAX_ERROR_CHARS)
+
+const redactLog = (text: string): string =>
+  capText(redactSecrets(text), MAX_LOG_CHARS)
+
 const redactLogArg = (arg: unknown): unknown => {
-  if (typeof arg === 'string') return redactSecrets(arg)
-  if (arg instanceof Error) return redactSecrets(arg.stack ?? String(arg))
+  if (typeof arg === 'string') return redactLog(arg)
+  if (arg instanceof Error) return redactLog(arg.stack ?? String(arg))
   return arg
+}
+
+/** Adds context to an error's message, keeping where it was thrown. */
+export const wrapError = (context: string, error: unknown): Error => {
+  const out = new Error(`${context}: ${String(error)}`)
+  const frames = getStackFrames(error)
+  if (frames != null) out.stack = `${String(out)}\n${frames}`
+  return out
+}
+
+/** The call sites of a thrown error, without its message. */
+export const getStackFrames = (error: unknown): string | undefined => {
+  if (!(error instanceof Error) || error.stack == null) return
+  const frames = error.stack.split('\n').filter(line => /^\s+at /.test(line))
+  return frames.length > 0 ? redactLog(frames.join('\n')) : undefined
 }
 
 /** Datelog for non-partner files. Partners should use the scoped log passed via PluginParams. */
@@ -136,10 +155,16 @@ export const datelog = function(...args: any): void {
   console.log(date, ...args)
 }
 
+/** Datelog to stderr, for failures. */
+export const datelogError = function(...args: unknown[]): void {
+  console.error(new Date().toISOString(), ...args)
+}
+
 /**
  * Creates a scoped logger that prefixes all messages with ISO date and
  * app_partnerId. Partners log request URLs and fetch errors that carry their
- * API keys, so every message is redacted here.
+ * API keys, and whole response bodies, so every message is redacted and capped
+ * here.
  */
 export const createScopedLog = (
   appId: string,
@@ -149,27 +174,17 @@ export const createScopedLog = (
 
   const log = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.log(date, prefix, redactSecrets(message), ...args.map(redactLogArg))
+    console.log(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   log.warn = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.warn(
-      date,
-      prefix,
-      redactSecrets(message),
-      ...args.map(redactLogArg)
-    )
+    console.warn(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   log.error = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.error(
-      date,
-      prefix,
-      redactSecrets(message),
-      ...args.map(redactLogArg)
-    )
+    console.error(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   return log

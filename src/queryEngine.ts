@@ -52,7 +52,6 @@ import { xanpool } from './partners/xanpool'
 import { xgram } from './partners/xgram'
 import {
   asApp,
-  asApps,
   asDisablePartnerQuery,
   asProgressSettings,
   DbTx,
@@ -63,9 +62,12 @@ import {
 import {
   createScopedLog,
   datelog,
+  datelogError,
+  getStackFrames,
   promiseTimeout,
   redactError,
-  standardizeNames
+  standardizeNames,
+  wrapError
 } from './util'
 import { planTxUpdate } from './util/updateTx'
 
@@ -126,8 +128,8 @@ const snooze: Function = async (ms: number) =>
 const VOLUME_TIMEOUT_MS = 30 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 const volumeSemaphore = new Semaphore(2)
-/** Plugin ids already logged as missing, so that each is logged once. */
-const missingPluginIds = new Set<string>()
+/** `<appId>_<partnerId>` keys already logged as having no plugin. */
+const missingPluginKeys = new Set<string>()
 
 const dbProgress = nanoDb.db.use('reports_progresscache')
 const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
@@ -159,11 +161,15 @@ export async function runMonitoredQueryLoop(
   monitor: IngestionMonitor
 ): Promise<void> {
   monitor.onStart(LOOP_KEY)
-  const error = await runQueryLoop(monitor).then(
-    () => undefined,
-    (e: unknown) => String(e)
+  const outcome = await runQueryLoop(monitor).then(
+    () => ({ skipped: false }),
+    (e: unknown) => ({
+      error: String(e),
+      stack: getStackFrames(e),
+      skipped: false
+    })
   )
-  reportResult(monitor, LOOP_KEY, { error, skipped: false })
+  reportResult(monitor, LOOP_KEY, outcome)
 }
 
 const reportResult = (
@@ -172,7 +178,10 @@ const reportResult = (
   outcome: QueryOutcome
 ): void => {
   const line = monitor.onQueryResult(key, outcome)
-  if (line != null) datelog(line)
+  if (line == null) return
+  if (outcome.error == null) datelog(line)
+  else if (outcome.stack == null) datelogError(line)
+  else datelogError(`${line}\n${outcome.stack}`)
 }
 
 /**
@@ -199,10 +208,11 @@ const checkVolume = async (
   await volumeSemaphore.runExclusive(async () => {
     try {
       const result = await dbVolume.partitionedFind(key, query)
-      monitor.onVolume(key, result.docs.length)
+      const line = monitor.onVolume(key, result.docs.length)
+      if (line != null) datelog(line)
     } catch (e) {
-      datelog(`Volume check failed for ${key}: ${redactError(String(e))}`)
-      monitor.onVolumeError(key)
+      const line = monitor.onVolumeError(key, String(e))
+      if (line != null) datelogError(line)
     }
   })
 }
@@ -218,7 +228,7 @@ const getDisablePartnerQuery = async (): Promise<DisablePartnerQuery> => {
     return asDisablePartnerQuery(await dbSettings.get('disablePartnerQuery'))
   } catch (e) {
     if (isNotFound(e)) return { plugins: {}, appPartners: {} }
-    throw new Error(`Cannot read disablePartnerQuery: ${String(e)}`)
+    throw wrapError('Cannot read disablePartnerQuery', e)
   }
 }
 
@@ -233,7 +243,19 @@ async function runQueryLoop(monitor: IngestionMonitor): Promise<void> {
     limit: 1000000
   }
   const rawApps = await dbApps.find(query)
-  const apps = asApps(rawApps.docs)
+  const apps: Array<ReturnType<typeof asApp>> = []
+  for (const rawApp of rawApps.docs) {
+    const key = `reports_apps/${rawApp._id}`
+    try {
+      apps.push(asApp(rawApp))
+      reportResult(monitor, key, { skipped: false })
+    } catch (e) {
+      // One malformed app must not stop the others. The cleaner's message
+      // quotes the value it refused, which can be a misplaced API key.
+      const error = String(e).replace(/, got [^]*?( at [.[]\S*)?$/, '$1')
+      reportResult(monitor, key, { error, skipped: false })
+    }
+  }
   // loop over every app
   for (const app of apps) {
     const semaphore = new Semaphore(MAX_CONCURRENT_QUERIES)
@@ -274,8 +296,8 @@ async function runQueryLoop(monitor: IngestionMonitor): Promise<void> {
           const limit = monitor.takeVolumeCheck(key)
           if (limit == null) return
           // Not awaited, so that a slow count cannot delay ingestion:
-          checkVolume(monitor, key, limit).catch(e =>
-            datelog(`Volume check failed for ${key}: ${redactError(String(e))}`)
+          checkVolume(monitor, key, limit).catch((e: unknown) =>
+            datelogError(redactError(String(e)))
           )
         })
         .finally(() => semaphore.release())
@@ -411,6 +433,8 @@ export interface RunPluginResult {
   status: string
   /** Set when the run threw or the partner returned an error. */
   error?: string
+  /** Where the error was thrown, when the run threw. */
+  stack?: string
   /** The partner was not queried. */
   skipped: boolean
   /** Transactions this run stored that were not stored before. */
@@ -428,6 +452,7 @@ export async function runPluginDetailed(
   const { app, partnerId, pluginId } = params
   const start = Date.now()
   const log = createScopedLog(app.appId, partnerId)
+  const partnerKey = `${app.appId}_${partnerId}`
   let errorText = ''
   let newDocs = 0
   try {
@@ -436,28 +461,31 @@ export async function runPluginDetailed(
     // if current plugin is not within the list of partners skip to next
     if (plugin === undefined) {
       errorText = `[runPlugin] ${partnerId} Missing or disabled plugin`
-      if (!missingPluginIds.has(pluginId)) log(errorText)
-      missingPluginIds.add(pluginId)
+      if (!missingPluginKeys.has(partnerKey)) log(errorText)
+      missingPluginKeys.add(partnerKey)
       return { status: errorText, skipped: true, newDocs }
     }
+    missingPluginKeys.delete(partnerKey)
 
     // get progress cache to see where previous query ended
     log(`[runPlugin] Starting with plugin:${pluginId}`)
     const progressCacheFileName = `${app.appId.toLowerCase()}:${partnerId}`
-    const out = await dbProgress.get(progressCacheFileName).catch(e => {
-      if (isNotFound(e)) {
-        log(`[runPlugin] Previous Progress Record Not Found`)
-        return { progressCache: {} }
-      }
-      // Starting over from empty progress would re-query the full history
-      throw new Error(`Error fetching progress: ${String(e)}`)
-    })
+    const out = await dbProgress
+      .get(progressCacheFileName)
+      .catch((e: unknown) => {
+        if (isNotFound(e)) {
+          log(`[runPlugin] Previous Progress Record Not Found`)
+          return { progressCache: {} }
+        }
+        // Starting over from empty progress would re-query the full history
+        throw wrapError('Error fetching progress', e)
+      })
 
     let progressSettings: ReturnType<typeof asProgressSettings>
     try {
       progressSettings = asProgressSettings(out)
     } catch (e) {
-      throw new Error(`Malformed progress document: ${String(e)}`)
+      throw wrapError('Malformed progress document', e)
     }
 
     // set apiKeys and settings for use in partner's function
@@ -480,10 +508,10 @@ export async function runPluginDetailed(
 
     newDocs = await promiseTimeout(
       'insertTransactions',
-      insertTransactions(result.transactions, `${app.appId}_${partnerId}`, log),
+      insertTransactions(result.transactions, partnerKey, log),
       log
-    ).catch(e => {
-      throw new Error(`Error inserting transactions: ${String(e)}`)
+    ).catch((e: unknown) => {
+      throw wrapError('Error inserting transactions', e)
     })
     progressSettings.progressCache = result.settings
     progressSettings._id = progressCacheFileName
@@ -509,7 +537,7 @@ export async function runPluginDetailed(
           progressSettings._rev = updatedDoc._rev
           continue
         }
-        throw new Error(`Error inserting progress: ${String(e)}`)
+        throw wrapError('Error inserting progress', e)
       }
     }
     if (result.error != null) {
@@ -526,6 +554,7 @@ export async function runPluginDetailed(
   } catch (e) {
     const error = redactError(String(e))
     errorText = `[runPlugin] ${partnerId} Error: ${error}`
-    return { status: errorText, error, skipped: false, newDocs }
+    const stack = getStackFrames(e)
+    return { status: errorText, error, stack, skipped: false, newDocs }
   }
 }

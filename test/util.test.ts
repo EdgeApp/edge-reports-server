@@ -7,7 +7,13 @@ import {
   movingAveDataSort,
   sevenDayDataMerge
 } from '../src/demo/clientUtil'
-import { createScopedLog, redactError, redactSecrets } from '../src/util'
+import {
+  createScopedLog,
+  getStackFrames,
+  redactError,
+  redactSecrets,
+  wrapError
+} from '../src/util'
 import { fixtures } from './utilFixtures.js'
 
 // add case with 1, 2, 3, 4 month bucket
@@ -70,6 +76,13 @@ describe('redactSecrets', () => {
     )
   })
 
+  it('takes linear time on a large text with no secret', () => {
+    const start = Date.now()
+    redactSecrets('x\n'.repeat(500000))
+    // Quadratic matching takes minutes at this size
+    expect(Date.now() - start).to.be.lessThan(1500)
+  })
+
   it('hides a header value that node-fetch refuses', async () => {
     const error = await fetch('http://127.0.0.1:1', {
       headers: { Authorization: 'Bearer key1\nkey2' }
@@ -87,7 +100,58 @@ describe('redactError', () => {
   })
 })
 
+describe('getStackFrames', () => {
+  it('names the call sites but not the message', () => {
+    const frames = getStackFrames(new Error('key=secret1')) ?? ''
+    expect(frames).to.include('util.test.ts')
+    expect(frames).to.not.include('secret1')
+  })
+
+  it('returns nothing for a thrown value with no stack', () => {
+    expect(getStackFrames('oops')).to.equal(undefined)
+  })
+})
+
+describe('wrapError', () => {
+  it('adds context and keeps where the error was thrown', () => {
+    const throwIt = (): never => {
+      throw new TypeError('no id')
+    }
+    const wrap = (): Error => {
+      try {
+        return throwIt()
+      } catch (e) {
+        return wrapError('Error inserting', e)
+      }
+    }
+    const error = wrap()
+    expect(error.message).to.equal('Error inserting: TypeError: no id')
+    expect(getStackFrames(error)).to.include('throwIt')
+  })
+
+  it('takes a thrown value with no stack', () => {
+    expect(wrapError('Error inserting', 'oops').message).to.equal(
+      'Error inserting: oops'
+    )
+  })
+})
+
 describe('createScopedLog', () => {
+  it('caps a logged response body', () => {
+    const { error: realError } = console
+    const logged: string[] = []
+    console.error = (...args: unknown[]) => {
+      logged.push(...args.map(String))
+    }
+    try {
+      const page = 'x'.repeat(50000)
+      createScopedLog('edge', 'partner').error(page, page)
+    } finally {
+      console.error = realError
+    }
+    expect(logged.slice(2).map(text => text.length)).to.deep.equal([2003, 2003])
+  })
+
   it('redacts messages, string arguments and errors', () => {
     const { log: realLog, warn: realWarn, error: realError } = console
     const logged: unknown[] = []

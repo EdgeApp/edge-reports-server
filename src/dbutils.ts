@@ -54,7 +54,9 @@ export const pagination = async <T>(
       }
     }
   }
-  log(`[pagination] total errors: ${refusedIds.length}`)
+  if (refusedIds.length > 0) {
+    log.error(`[pagination] total errors: ${refusedIds.length}`)
+  }
   return refusedIds
 }
 

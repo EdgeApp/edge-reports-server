@@ -1,3 +1,4 @@
+import { Mutex } from 'async-mutex'
 import fetch from 'node-fetch'
 
 import { datelog, redactError } from './util'
@@ -31,6 +32,8 @@ export interface AlertSettings {
 export interface QueryOutcome {
   /** Set when the run threw or the partner returned an error. */
   error?: string
+  /** Where the error was thrown, to log beside it. */
+  stack?: string
   /** The partner was not queried, such as a missing plugin. */
   skipped: boolean
 }
@@ -53,10 +56,16 @@ export interface IngestionMonitor {
    * one.
    */
   takeVolumeCheck: (key: string) => number | undefined
-  /** The partner's stored transaction count for the prior week. */
-  onVolume: (key: string, priorWeekTxs: number) => void
-  /** The count failed, so that the next one is due in an hour, not a day. */
-  onVolumeError: (key: string) => void
+  /**
+   * The partner's stored transaction count for the prior week. Returns a line
+   * to log when the count works again after failing.
+   */
+  onVolume: (key: string, priorWeekTxs: number) => string | undefined
+  /**
+   * The count failed, so that the next one is due in an hour, not a day.
+   * Returns a line to log when the error differs from the last one.
+   */
+  onVolumeError: (key: string, error: string) => string | undefined
   /** Checks for partner jobs, or a loop, running past `stuckMinutes`. */
   tick: () => void
   /** Returns the alert lines queued so far and clears them. */
@@ -78,6 +87,8 @@ interface KeyState {
   /** When the next volume count is due. */
   volumeCheckDueAt?: number
   volumeAlertAt?: number
+  /** The error of the last volume count, if it failed. */
+  lastVolumeError?: string
 }
 
 /**
@@ -167,20 +178,34 @@ export const makeIngestionMonitor = (
       return minWeeklyTxs
     },
 
-    onVolumeError(key) {
-      getState(key).volumeCheckDueAt = now() + HOUR
+    onVolumeError(key, rawError) {
+      const state = getState(key)
+      const error = redactError(rawError)
+      const isNewError = error !== state.lastVolumeError
+      state.lastVolumeError = error
+      state.volumeCheckDueAt = now() + HOUR
+      return isNewError ? `${key} volume check failed: ${error}` : undefined
     },
 
     onVolume(key, priorWeekTxs) {
       const state = getState(key)
-      if (isMuted(key) || !isSilentForADay(state)) return
-      if (priorWeekTxs < minWeeklyTxs || !canRepeat(state.volumeAlertAt)) {
-        return
+      const recovery =
+        state.lastVolumeError == null
+          ? undefined
+          : `${key} volume check recovered`
+      state.lastVolumeError = undefined
+      if (
+        !isMuted(key) &&
+        isSilentForADay(state) &&
+        priorWeekTxs >= minWeeklyTxs &&
+        canRepeat(state.volumeAlertAt)
+      ) {
+        lines.push(
+          `${key} stored no new transactions in 24 hours, after ${priorWeekTxs}+ in the week before`
+        )
+        state.volumeAlertAt = now()
       }
-      lines.push(
-        `${key} stored no new transactions in 24 hours, after ${priorWeekTxs}+ in the week before`
-      )
-      state.volumeAlertAt = now()
+      return recovery
     },
 
     tick() {
@@ -233,7 +258,7 @@ export const postSlackAlert = async (
 /**
  * Returns a function that checks for stuck jobs, logs the queued alert lines
  * and posts them when a webhook is configured. It never throws. Lines from a
- * failed post go out with the next call.
+ * failed post go out with the next call, up to `MAX_UNSENT_LINES` of them.
  */
 export const makeAlertSender = (
   monitor: IngestionMonitor,
@@ -242,7 +267,9 @@ export const makeAlertSender = (
 ): (() => Promise<void>) => {
   let unsent: string[] = []
   let lastPostError: string | undefined
-  let lastSend: Promise<void> = Promise.resolve()
+  let droppedCount = 0
+  // One send at a time, so that a slow post cannot be repeated by the next one
+  const sendMutex = new Mutex()
 
   const send = async (): Promise<void> => {
     monitor.tick()
@@ -250,11 +277,18 @@ export const makeAlertSender = (
     for (const line of lines) datelog(`[alert] ${line}`)
     if (webhookUrl == null) return
 
-    unsent = [...unsent, ...lines].slice(-MAX_UNSENT_LINES)
+    unsent.push(...lines)
+    const excess = Math.max(0, unsent.length - MAX_UNSENT_LINES)
+    droppedCount += excess
+    unsent = unsent.slice(excess)
     if (unsent.length === 0) return
+    const dropNotes =
+      droppedCount > 0 ? [`${droppedCount} earlier alerts dropped`] : []
     try {
-      await postSlackAlert(webhookUrl, unsent, io)
+      await postSlackAlert(webhookUrl, [...dropNotes, ...unsent], io)
+      if (lastPostError != null) datelog('[alert] Slack post recovered')
       unsent = []
+      droppedCount = 0
       lastPostError = undefined
     } catch (e) {
       const postError = redactError(String(e))
@@ -265,11 +299,7 @@ export const makeAlertSender = (
     }
   }
 
-  // One send at a time, so that a slow post cannot be repeated by the next one
-  return async () => {
-    lastSend = lastSend.then(send)
-    await lastSend
-  }
+  return async () => await sendMutex.runExclusive(send)
 }
 
 export interface IngestionAlerts {
@@ -290,7 +320,9 @@ export const startIngestionAlerts = (
   const monitor = makeIngestionMonitor(alertSettings)
   const sendAlerts = makeAlertSender(monitor, slackWebhookUrl, io)
   const timer = setInterval(() => {
-    sendAlerts().catch(e => datelog(`[alert] ${redactError(String(e))}`))
+    sendAlerts().catch((e: unknown) =>
+      datelog(`[alert] ${redactError(String(e))}`)
+    )
   }, ALERT_TICK_MS)
   timer.unref()
 

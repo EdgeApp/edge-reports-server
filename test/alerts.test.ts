@@ -171,8 +171,9 @@ describe('makeIngestionMonitor errors', () => {
     const { monitor } = makeClockedMonitor()
     fail(monitor)
     fail(monitor)
-    monitor.onQueryResult(KEY, { skipped: true })
+    expect(monitor.onQueryResult(KEY, { skipped: true })).to.equal(undefined)
     expect(monitor.drain()).to.deep.equal([])
+    // Neither a failure nor a success, so this is the third in a row
     fail(monitor)
     expect(monitor.drain()).to.have.length(1)
   })
@@ -256,10 +257,22 @@ describe('makeIngestionMonitor volume', () => {
     const { monitor, advance } = makeClockedMonitor()
     advance(DAY)
     expect(monitor.takeVolumeCheck(KEY)).to.equal(35)
-    monitor.onVolumeError(KEY)
+    monitor.onVolumeError(KEY, 'Error: 500')
     expect(monitor.takeVolumeCheck(KEY)).to.equal(undefined)
     advance(HOUR)
     expect(monitor.takeVolumeCheck(KEY)).to.equal(35)
+  })
+
+  it('returns a failed count to log once, and its recovery', () => {
+    const { monitor } = makeClockedMonitor()
+    expect(monitor.onVolumeError(KEY, 'Error: 500')).to.equal(
+      'edge_moonpay volume check failed: Error: 500'
+    )
+    expect(monitor.onVolumeError(KEY, 'Error: 500')).to.equal(undefined)
+    expect(monitor.onVolume(KEY, 0)).to.equal(
+      'edge_moonpay volume check recovered'
+    )
+    expect(monitor.onVolume(KEY, 0)).to.equal(undefined)
   })
 
   it('repeats a silence alert only after the repeat window', () => {
@@ -451,6 +464,35 @@ describe('makeAlertSender', () => {
     const failures = logged.filter(line => line.includes('Slack post failed'))
     expect(failures).to.have.length(1)
     expect(failures[0]).to.include('status 500: no_active_hooks')
+    const recoveries = logged.filter(line => line.includes('post recovered'))
+    expect(recoveries).to.have.length(1)
+  })
+
+  it('says how many lines a long outage dropped', async () => {
+    const { monitor } = makeClockedMonitor()
+    let isDown = true
+    const io = makeFetch(
+      async () => new Response('', { status: isDown ? 500 : 200 })
+    )
+    const sendAlerts = makeAlertSender(monitor, WEBHOOK, io)
+
+    for (let partner = 0; partner < 60; partner++) {
+      for (let i = 0; i < 3; i++) fail(monitor, 'Error: 503', `edge_${partner}`)
+      if (partner === 54) await sendAlerts()
+    }
+    isDown = false
+    await sendAlerts()
+
+    const { text } = JSON.parse(io.bodies[1])
+    const lines = text.split('\n')
+    // A heading, the marker and the 50 newest lines
+    expect(lines).to.have.length(52)
+    expect(lines[1]).to.equal('10 earlier alerts dropped')
+    expect(lines[2]).to.include('edge_10 failed')
+
+    for (let i = 0; i < 3; i++) fail(monitor, 'Error: 503', 'edge_next')
+    await sendAlerts()
+    expect(io.bodies[2]).to.not.include('dropped')
   })
 
   it('keeps the webhook URL out of the log', async () => {
@@ -489,6 +531,38 @@ describe('makeAlertSender', () => {
 })
 
 describe('startIngestionAlerts', () => {
+  it('sends the queued lines once a minute', async () => {
+    const { setInterval: realSetInterval } = global
+    const timers: Array<{ callback: () => void; ms: number }> = []
+    const fakeSetInterval = (callback: () => void, ms: number): unknown => {
+      timers.push({ callback, ms })
+      return { unref: () => undefined }
+    }
+    Object.assign(global, { setInterval: fakeSetInterval })
+    let onPost = (): void => undefined
+    const posted = new Promise<void>(resolve => {
+      onPost = resolve
+    })
+    const io = makeFetch(async () => {
+      onPost()
+      return new Response('ok')
+    })
+    try {
+      const { monitor } = startIngestionAlerts(
+        { ...settings, slackWebhookUrl: 'https://hooks.slack.test/x' },
+        io
+      )
+      for (let i = 0; i < 3; i++) fail(monitor)
+    } finally {
+      Object.assign(global, { setInterval: realSetInterval })
+    }
+
+    expect(timers.map(timer => timer.ms)).to.deep.equal([MINUTE])
+    timers[0].callback()
+    await posted
+    expect(io.bodies[0]).to.include('failed 3 runs in a row')
+  })
+
   it('sends the queued lines when it stops', async () => {
     const io = makeFetch(async () => new Response('ok'))
     const { monitor, stop } = startIngestionAlerts(

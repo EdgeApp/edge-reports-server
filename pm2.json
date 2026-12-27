@@ -3,6 +3,7 @@
     {
       "name": "reportsQuery",
       "script": "lib/indexQuery.js",
+      "kill_timeout": 25000,
       "error_file": "/var/log/pm2/reportsQuery.error.log",
       "out_file": "/var/log/pm2/reportsQuery.out.log"
     },

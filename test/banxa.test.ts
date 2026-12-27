@@ -362,8 +362,13 @@ describe('runPlugin with the Banxa plugin', () => {
   let settingsStatus: number
   let appDocs: unknown[] | undefined
   let volumeStatus: number
+  let heldVolumeReplies: Array<() => void> | undefined
   let settingsDoc: unknown
-  let volumeQueries: Array<{ url: string; limit: number }>
+  let volumeQueries: Array<{
+    url: string
+    limit: number
+    selector: unknown
+  }>
 
   before(async function() {
     this.timeout(60000)
@@ -405,8 +410,9 @@ describe('runPlugin with the Banxa plugin', () => {
           )
         })
       } else if (url.includes('/_partition/')) {
-        readBody((query: { limit: number }) => {
-          volumeQueries.push({ url, limit: query.limit })
+        readBody((query: { limit: number; selector: unknown }) => {
+          const { limit, selector } = query
+          volumeQueries.push({ url, limit, selector })
           if (volumeStatus !== 200) {
             send(volumeStatus, { error: 'unavailable' })
             return
@@ -414,7 +420,8 @@ describe('runPlugin with the Banxa plugin', () => {
           const docs = Array.from({ length: query.limit }, (_, i) => ({
             _id: `edge_banxa:${i}`
           }))
-          send(200, { docs })
+          if (heldVolumeReplies == null) send(200, { docs })
+          else heldVolumeReplies.push(() => send(200, { docs }))
         })
       } else if (url.startsWith('/reports_apps')) {
         if (appDocs == null) {
@@ -489,6 +496,7 @@ describe('runPlugin with the Banxa plugin', () => {
     settingsDoc = undefined
     appDocs = undefined
     volumeStatus = 200
+    heldVolumeReplies = undefined
     volumeQueries = []
   })
 
@@ -597,6 +605,17 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(result.newDocs).to.equal(0)
     })
 
+    it('starts a partner that has no saved progress', async () => {
+      progressDoc = undefined
+      orderStatus = () => 200
+
+      const result = await runPluginDetailed(banxaParams())
+
+      expect(result.error).to.equal(undefined)
+      expect(orderRequests).to.be.greaterThan(0)
+      expect(progressSaves).to.equal(1)
+    })
+
     it('reports a missing plugin as skipped', async () => {
       const result = await runPluginDetailed({
         ...banxaParams(),
@@ -692,6 +711,114 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(lines[0]).to.include('loop failed 3 runs in a row')
     })
 
+    /** Runs some work and returns what it wrote to one console method. */
+    const captureConsole = async (
+      method: 'log' | 'error',
+      work: () => Promise<void>
+    ): Promise<string[]> => {
+      const { [method]: real } = console
+      const logged: string[] = []
+      console[method] = (...args: unknown[]) => {
+        logged.push(args.map(String).join(' '))
+      }
+      try {
+        await work()
+      } finally {
+        console[method] = real
+      }
+      return logged
+    }
+
+    it('logs the error a partner returned', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      orderStatus = () => 401
+      const logged = await captureConsole('error', async () => {
+        await runMonitoredQueryLoop(monitor)
+      })
+      const failures = logged.filter(line => line.includes('edge_banxa failed'))
+      expect(failures).to.have.length(1)
+      expect(failures[0]).to.include('401')
+    })
+
+    it('logs a failed count', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      volumeStatus = 500
+      time += DAY
+      const logged: string[] = await captureConsole('error', async () => {
+        let isFailed = false
+        const onVolumeError = (key: string, error: string): string => {
+          isFailed = true
+          return `count of ${key}: ${error}`
+        }
+        await runMonitoredQueryLoop({ ...monitor, onVolumeError })
+        await until(() => isFailed)
+      })
+      expect(logged.join()).to.include('count of edge_banxa')
+    })
+
+    it('does not wait for the count', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      heldVolumeReplies = []
+      const counts: number[] = []
+      const onVolume = (_key: string, count: number): string | undefined => {
+        counts.push(count)
+        return undefined
+      }
+      time += DAY
+      await runMonitoredQueryLoop({ ...monitor, onVolume })
+      expect(counts).to.deep.equal([])
+
+      await until(() => heldVolumeReplies?.length === 1)
+      heldVolumeReplies.forEach(reply => reply())
+      await until(() => counts.length === 1)
+    })
+
+    it('keeps a misplaced API key out of the alert', async () => {
+      const monitor = makeMonitor()
+      const partnerIds = { banxa: { apiKeys: 'sk_live_1 at 2' } }
+      appDocs = [{ ...banxaParams().app, _id: 'broken', partnerIds }]
+      const logged = await captureConsole('error', async () => {
+        for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+      })
+      const lines = monitor.drain()
+      expect(lines).to.have.length(1)
+      expect(lines[0]).to.include('reports_apps/broken failed 3 runs')
+      expect(lines[0]).to.include('apiKeys')
+      expect([...lines, ...logged].join()).to.not.include('sk_live_1')
+    })
+
+    it('logs a plugin that goes missing again', async () => {
+      const monitor = makeMonitor()
+      const { app } = banxaParams()
+      const { banxa } = app.partnerIds
+      const logged = await captureConsole('log', async () => {
+        for (const pluginId of ['gone', 'banxa', 'gone']) {
+          const partnerIds = { flappy: { ...banxa, pluginId } }
+          appDocs = [{ ...app, partnerIds }]
+          await runMonitoredQueryLoop(monitor)
+        }
+      })
+      const missing = logged.filter(line =>
+        line.includes('Missing or disabled')
+      )
+      expect(missing).to.have.length(2)
+    })
+
+    it('skips a plugin the settings switch off', async () => {
+      const monitor = makeMonitor()
+      appDocs = [banxaParams().app]
+      settingsStatus = 200
+      settingsDoc = { plugins: { banxa: true } }
+
+      for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+
+      expect(orderRequests).to.equal(0)
+      expect(monitor.drain()).to.deep.equal([])
+    })
+
     it('fails the loop when the disabled partners cannot be read', async () => {
       const monitor = makeMonitor()
       appDocs = [banxaParams().app]
@@ -723,6 +850,76 @@ describe('runPlugin with the Banxa plugin', () => {
       await runMonitoredQueryLoop(makeMonitor())
 
       expect(orderRequests).to.equal(0)
+    })
+
+    it('queries the other apps beside a malformed one', async () => {
+      const monitor = makeMonitor()
+      appDocs = [{ _id: 'broken', appId: 'broken' }, banxaParams().app]
+
+      for (let run = 0; run < 3; run++) await runMonitoredQueryLoop(monitor)
+
+      expect(orderRequests).to.be.greaterThan(0)
+      const lines = monitor.drain()
+      expect(lines).to.have.length(1)
+      expect(lines[0]).to.include('reports_apps/broken failed 3 runs in a row')
+    })
+
+    it('reports the start of the loop and of each partner', async () => {
+      const monitor = makeMonitor()
+      const started: string[] = []
+      appDocs = [banxaParams().app]
+      const onStart = (key: string): void => {
+        started.push(key)
+      }
+      await runMonitoredQueryLoop({ ...monitor, onStart })
+      expect(started).to.deep.equal(['loop', 'edge_banxa'])
+    })
+
+    it('counts nothing for a partner with no plugin', async () => {
+      const monitor = makeMonitor()
+      const { app } = banxaParams()
+      const { banxa } = app.partnerIds
+      const partnerIds = { gone: { ...banxa, pluginId: 'gone' } }
+      const { log: realLog } = console
+      const logged: string[] = []
+      console.log = (...args: unknown[]) => {
+        logged.push(args.map(String).join(' '))
+      }
+      time += DAY
+      try {
+        for (const appId of ['edge', 'other', 'edge', 'other']) {
+          appDocs = [{ ...app, _id: appId, appId, partnerIds }]
+          await runMonitoredQueryLoop(monitor)
+        }
+      } finally {
+        console.log = realLog
+      }
+
+      // Still due, so the skipped runs never asked for it:
+      expect(monitor.takeVolumeCheck('edge_gone')).to.equal(35)
+      expect(monitor.drain()).to.deep.equal([])
+      // Logged once for each app
+      const missing = logged.filter(line =>
+        line.includes('Missing or disabled')
+      )
+      expect(missing).to.have.length(2)
+    })
+
+    it('logs where a failure was thrown, once', async () => {
+      const { error: realError } = console
+      const logged: string[] = []
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map(String).join(' '))
+      }
+      const monitor = makeMonitor()
+      try {
+        for (let run = 0; run < 2; run++) await runMonitoredQueryLoop(monitor)
+      } finally {
+        console.error = realError
+      }
+      const failures = logged.filter(line => line.includes('loop failed'))
+      expect(failures).to.have.length(1)
+      expect(failures[0]).to.match(/\n\s+at /)
     })
 
     it('reports partner failures and recoveries by partner key', async () => {
@@ -759,18 +956,36 @@ describe('runPlugin with the Banxa plugin', () => {
       expect(volumeQueries).to.have.length(1)
       expect(volumeQueries[0].url).to.include('_partition/edge_banxa/_find')
       expect(volumeQueries[0].limit).to.equal(35)
+      const { isoDate } = volumeQueries[0].selector as {
+        isoDate: { $gte: string; $lt: string }
+      }
+      const [from, to] = [isoDate.$gte, isoDate.$lt].map(Date.parse)
+      // The week that ended a day ago
+      expect(to - from).to.equal(7 * DAY)
+      expect(Date.now() - DAY - to).to.be.within(0, 60000)
     })
 
     it('does not count while the partner stores new orders', async () => {
       const monitor = makeMonitor()
       appDocs = [banxaParams().app]
       orderList = requestIndex => (requestIndex === 0 ? [makeOrder()] : [])
+      const inserted: Array<[string, number]> = []
+      const onInserted = (key: string, newDocs: number): void => {
+        inserted.push([key, newDocs])
+        monitor.onInserted(key, newDocs)
+      }
+      const checks: Array<number | undefined> = []
+      const takeVolumeCheck = (key: string): number | undefined => {
+        const limit = monitor.takeVolumeCheck(key)
+        checks.push(limit)
+        return limit
+      }
       time += DAY
-      await runMonitoredQueryLoop(monitor)
+      await runMonitoredQueryLoop({ ...monitor, onInserted, takeVolumeCheck })
 
       expect(storedDocs).to.have.length(1)
-      expect(monitor.takeVolumeCheck('edge_banxa')).to.equal(undefined)
-      expect(volumeQueries).to.deep.equal([])
+      expect(inserted).to.deep.equal([['edge_banxa', 1]])
+      expect(checks).to.deep.equal([undefined])
     })
 
     it('counts again an hour after a failed count', async () => {
@@ -779,9 +994,12 @@ describe('runPlugin with the Banxa plugin', () => {
       volumeStatus = 500
       time += DAY
       let isFailed = false
-      const onVolumeError = (key: string): void => {
-        monitor.onVolumeError(key)
+      const onVolumeError = (
+        key: string,
+        error: string
+      ): string | undefined => {
         isFailed = true
+        return monitor.onVolumeError(key, error)
       }
       await runMonitoredQueryLoop({ ...monitor, onVolumeError })
       await until(() => isFailed)
