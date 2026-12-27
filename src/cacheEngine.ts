@@ -25,6 +25,31 @@ const birthdayStart = getStartOfMonthsAgo(
   0
 ).toISOString()
 
+/**
+ * True if the month cache still counts transactions in this range.
+ *
+ * The month database is the last one written for a block, so it shows whether
+ * the block's day and hour documents may hold volume too.
+ */
+export async function hasCachedVolume(
+  reportsMonth: Pick<nano.DocumentScope<unknown>, 'partitionedFind'>,
+  appAndPartnerId: string,
+  tsStart: number,
+  tsEnd: number
+): Promise<boolean> {
+  const { docs } = await reportsMonth.partitionedFind(appAndPartnerId, {
+    selector: {
+      numTxs: { $gt: 0 },
+      timestamp: { $gte: tsStart, $lt: tsEnd }
+    },
+    fields: ['_id'],
+    use_index: 'timestamp-p',
+    sort: ['timestamp'],
+    limit: 1
+  })
+  return docs.length > 0
+}
+
 export async function cacheEngine(): Promise<void> {
   datelog('Starting Cache Engine')
   console.time('cacheEngine')
@@ -112,12 +137,23 @@ export async function cacheEngine(): Promise<void> {
           }
 
           let data
+          let isStale = false
           try {
             datelog('find txs', appAndPartnerId, localStart, localEnd)
             data = await reportsTransactions.partitionedFind(
               appAndPartnerId,
               query
             )
+            // A block loses its last complete transaction when an order is
+            // refunded. Its cached volume then has to be rewritten as zero.
+            if (data.docs.length === 0) {
+              isStale = await hasCachedVolume(
+                reportsMonth,
+                appAndPartnerId,
+                tsStart,
+                tsEnd
+              )
+            }
           } catch (e) {
             datelog('Error fetching transactions', e)
             console.error(e)
@@ -127,7 +163,7 @@ export async function cacheEngine(): Promise<void> {
           const dbReq = asDbReq(data)
           const dbTxs = dbReq.docs
 
-          if (dbTxs.length === 0) continue
+          if (dbTxs.length === 0 && !isStale) continue
 
           const analytic = getAnalytics(
             dbTxs,
@@ -139,10 +175,14 @@ export async function cacheEngine(): Promise<void> {
           )
           const { result } = analytic
           if (result == null) continue
-          if (result.numAllTxs === 0) continue
           for (const timePeriod of TIME_PERIODS) {
-            // Create cache docs
-            const cacheResult = result[timePeriod].map(bucket => {
+            // Create cache docs. The analytics include a bucket at the end time,
+            // which belongs to the next block. Writing it here would zero that
+            // block's first month, and hasCachedVolume would then miss it.
+            const buckets = result[timePeriod].filter(
+              bucket => bucket.start < tsEnd
+            )
+            const cacheResult = buckets.map(bucket => {
               return {
                 _id: `${app.appId}_${partnerId}:${bucket.isoDate}`,
                 timestamp: bucket.start,
