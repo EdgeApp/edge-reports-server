@@ -1,5 +1,7 @@
 import { assert, expect } from 'chai'
+import http from 'http'
 import { describe, it } from 'mocha'
+import { AddressInfo } from 'net'
 import { Response } from 'node-fetch'
 
 import {
@@ -7,7 +9,7 @@ import {
   movingAveDataSort,
   sevenDayDataMerge
 } from '../src/demo/clientUtil'
-import { fetchWithBackoff } from '../src/util'
+import { fetchWithBackoff, retryFetch } from '../src/util'
 import { fixtures } from './utilFixtures.js'
 
 // add case with 1, 2, 3, 4 month bucket
@@ -70,5 +72,43 @@ describe('fetchWithBackoff', () => {
     expect(message).to.include('Oops: 403 - outage')
     expect(message).to.include('(attempt 1)')
     expect(message.length).to.be.below(400)
+  })
+})
+
+describe('retryFetch', () => {
+  it('leaves URLs out of its errors, since they can hold a key', async () => {
+    const message = await getMessage(
+      retryFetch('http://127.0.0.1:1/secretPath?token=secretQuery')
+    )
+    expect(message).to.include('http://127.0.0.1:1 failed')
+    expect(message).to.not.include('secret')
+  })
+
+  it('leaves the URL out of an error reading the body', async () => {
+    const server = http.createServer((_req, res) => res.end('<html>'))
+    await new Promise<void>(resolve =>
+      server.listen(0, '127.0.0.1', () => resolve())
+    )
+    try {
+      const { port } = server.address() as AddressInfo
+      const url = `http://127.0.0.1:${port}/secretPath?token=secretQuery`
+      const message = await getMessage(
+        retryFetch(url).then(async response => await response.json())
+      )
+      expect(message).to.include('invalid json response body')
+      expect(message).to.not.include('secret')
+    } finally {
+      server.close()
+    }
+  })
+
+  it('leaves a header value HTTP does not allow out of its error', async () => {
+    const message = await getMessage(
+      retryFetch('http://127.0.0.1:1/', {
+        headers: { Authorization: 'secret\u200bKey' }
+      })
+    )
+    expect(message).to.include('character HTTP does not allow')
+    expect(message).to.not.include('secret')
   })
 })

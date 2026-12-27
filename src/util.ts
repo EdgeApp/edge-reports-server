@@ -131,6 +131,11 @@ export const snoozeReject = async (ms: number): Promise<void> =>
 export const snooze = async (ms: number): Promise<void> =>
   await new Promise((resolve: Function) => setTimeout(resolve, ms))
 
+/** Cuts each URL down to its host, since a path or query can hold an API key. */
+const hideUrls = (text: string): string =>
+  text.replace(/(https?:\/\/)(?:[^/\s@]*@)?([^/\s?#]+)\S*/g, '$1$2')
+
+/** No error it throws, or that reading the response throws, holds an API key. */
 export const retryFetch = async (
   request: RequestInfo,
   init?: RequestInit,
@@ -142,10 +147,18 @@ export const retryFetch = async (
   while (retries++ < maxRetries) {
     try {
       const response = await fetch(request, init)
+      // node-fetch quotes this property when the body cannot be read
+      Object.defineProperty(response, 'url', { value: hideUrls(response.url) })
       return response
     } catch (e) {
       err = e
-      if (err.code.includes('ETIMEDOUT') === false) {
+      // This message quotes the whole header value, which can be an API key
+      if (String(err.message).includes('is not a legal HTTP header value')) {
+        throw new Error('A request header has a character HTTP does not allow')
+      }
+      err.message = hideUrls(String(err.message))
+      err.stack = hideUrls(String(err.stack))
+      if (err.code?.includes('ETIMEDOUT') !== true) {
         throw err
       }
       await snooze(5000 * retries)
