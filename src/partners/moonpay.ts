@@ -249,6 +249,7 @@ export async function queryMoonpay(
     }
   }
 
+  const savedIsoDate = latestIsoDate
   // Make endDate a week after the query date
   let queryIsoDate = new Date(
     new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
@@ -330,11 +331,10 @@ export async function queryMoonpay(
     }
   } catch (e) {
     queryError = String(e)
-    log(`Saving progress up until ${queryIsoDate}`)
-
-    // Set the latestIsoDate to the queryIsoDate so that the next query will
-    // query the same time range again since we had a failure in that time range
-    latestIsoDate = queryIsoDate
+    // The next run queries the failed time range again. The first range starts
+    // before the saved progress, which must not move back on every failure.
+    latestIsoDate = queryIsoDate > savedIsoDate ? queryIsoDate : savedIsoDate
+    log(`Saving progress up until ${latestIsoDate}`)
   }
 
   if (skipped > 0) {

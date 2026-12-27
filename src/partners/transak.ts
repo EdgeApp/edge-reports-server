@@ -64,6 +64,7 @@ export async function queryTransak(
     }
   }
 
+  const savedOffset = offset
   let resultJSON
   let done = false
 
@@ -96,8 +97,9 @@ export async function queryTransak(
     }
     offset += txs.length
   }
-  offset -= OFFSET_ROLLBACK
-  offset = offset > 0 ? offset : 0
+  // A failed run must not move back past the progress it started from
+  const minOffset = queryError == null ? 0 : savedOffset
+  offset = Math.max(offset - OFFSET_ROLLBACK, minOffset)
 
   const out: PluginResult = {
     settings: { offset },

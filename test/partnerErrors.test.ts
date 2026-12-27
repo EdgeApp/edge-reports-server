@@ -167,6 +167,27 @@ describe('a partner whose API answers', () => {
     expect(result.error).to.include('HTTP 503: Down for maintenance')
   })
 
+  it('does not move MoonPay progress back on a failure', async () => {
+    status = 503
+    reply = 'Down for maintenance'
+    const result = await moonpay.queryFunc(params)
+    expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
+  })
+
+  it('does not move Transak progress back on a failure', async () => {
+    status = 503
+    reply = 'Down for maintenance'
+    const settings = { offset: 1000 }
+    const failed = await transak.queryFunc({ ...params, settings })
+    expect(failed.settings.offset).to.equal(1000)
+
+    // A good run still re-reads the latest orders
+    status = 200
+    reply = JSON.stringify({ response: [] })
+    const good = await transak.queryFunc({ ...params, settings })
+    expect(good.settings.offset).to.equal(500)
+  })
+
   it('keeps the good Transak orders beside a bad one', async () => {
     const order = {
       status: 'COMPLETED',
