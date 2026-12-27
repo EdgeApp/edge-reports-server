@@ -417,6 +417,7 @@ export const queryXgram = async (
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const targetIsoDate = new Date(previousTimestamp).toISOString()
@@ -468,6 +469,7 @@ export const queryXgram = async (
         continue
       } else {
         // Permanent fetch failure: stop without advancing the watermark.
+        queryError = String(e)
         break
       }
     }
@@ -555,7 +557,8 @@ export const queryXgram = async (
           resumePage: page,
           pendingLatestIsoDate: newLatestIsoDate
         },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

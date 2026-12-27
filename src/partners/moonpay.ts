@@ -225,6 +225,7 @@ export async function queryMoonpay(
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   // Orders dropped because they could not be processed, surfaced as a count
   // after the walk so a recurring mapping gap is visible.
   let skipped = 0
@@ -336,7 +337,8 @@ export async function queryMoonpay(
       )
     }
   } catch (e) {
-    log.error(`Error: ${e}`)
+    queryError = String(e)
+    log.error(`Error: ${queryError}`)
     log(`Saving progress up until ${queryIsoDate}`)
 
     // Set the latestIsoDate to the queryIsoDate so that the next query will
@@ -352,7 +354,8 @@ export async function queryMoonpay(
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

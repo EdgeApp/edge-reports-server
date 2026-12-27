@@ -195,6 +195,7 @@ export async function queryBitrefill(
       'Basic ' + Buffer.from(username + ':' + password).toString('base64')
   }
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
 
   let url = `https://api.bitrefill.com/v1/orders/?limit=150`
   let count = 0
@@ -210,7 +211,8 @@ export async function queryBitrefill(
       const json = await JSON.parse(resultText)
       jsonObj = asBitrefillResult(json)
     } catch (e) {
-      log.error(String(e))
+      queryError = String(e)
+      log.error(queryError)
       if (resultText != null) {
         log.error(resultText)
       }
@@ -235,7 +237,8 @@ export async function queryBitrefill(
   }
   const out: PluginResult = {
     settings: {},
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

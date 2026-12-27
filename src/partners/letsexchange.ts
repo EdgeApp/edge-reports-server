@@ -472,6 +472,7 @@ export async function queryLetsExchange(
   let { latestIsoDate } = settings
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   const headers = {
     Authorization: 'Bearer ' + apiKey
   }
@@ -555,6 +556,7 @@ export async function queryLetsExchange(
           await snooze(5000 * retry)
         } else {
           // We can safely save our progress since we go from oldest to newest.
+          queryError = String(e)
           latestIsoDate = windowStartIso
           done = true
           log.error(`Max retries reached, saving progress at ${latestIsoDate}`)
@@ -568,7 +570,8 @@ export async function queryLetsExchange(
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

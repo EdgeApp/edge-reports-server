@@ -325,6 +325,7 @@ export async function queryNexchange(
   const headers = { 'x-api-key': apiKey }
   const queryDateFrom = toQueryIsoDate(latestIsoDate)
   const txByOrderId: Map<string, StandardTx> = new Map()
+  let queryError: string | undefined
   let cursor: string | undefined
   let offset = 0
   let page = 0
@@ -381,7 +382,7 @@ export async function queryNexchange(
       }
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
     // Do not re-throw. Pagination is oldest -> newest, so any transactions
     // already collected are fully processed and older than latestIsoDate; we
     // can safely persist that progress and resume from it next run. A failing
@@ -397,7 +398,8 @@ export async function queryNexchange(
 
   return {
     settings: { latestIsoDate },
-    transactions: Array.from(txByOrderId.values())
+    transactions: Array.from(txByOrderId.values()),
+    error: queryError
   }
 }
 

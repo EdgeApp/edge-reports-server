@@ -177,6 +177,7 @@ const makeThorchainPlugin = (info: ThorchainInfo): PartnerPlugin => {
   ): Promise<PluginResult> => {
     const { log } = pluginParams
     const standardTxs: StandardTx[] = []
+    let queryError: string | undefined
 
     const pluginParamsClean = asThorchainPluginParams(pluginParams)
     const { settings, apiKeys } = pluginParamsClean
@@ -301,6 +302,7 @@ const makeThorchainPlugin = (info: ThorchainInfo): PartnerPlugin => {
       // Irrecoverable error mid-window. Fall through to return collected
       // progress with the prior watermark so the next run retries the same
       // span (after its standard one-month rollback).
+      queryError = String(e)
       log.error(
         `aborting run; preserving latestIsoDate=${latestIsoDate}: ${String(e)}`
       )
@@ -308,7 +310,8 @@ const makeThorchainPlugin = (info: ThorchainInfo): PartnerPlugin => {
 
     const out: PluginResult = {
       settings: { latestIsoDate },
-      transactions: standardTxs
+      transactions: standardTxs,
+      error: queryError
     }
     return out
   }

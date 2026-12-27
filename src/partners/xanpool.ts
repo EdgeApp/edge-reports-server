@@ -62,6 +62,7 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -100,13 +101,15 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
       offset += LIMIT
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
+    log.error(queryError)
   }
   const out = {
     settings: {
       latestIsoDate
     },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

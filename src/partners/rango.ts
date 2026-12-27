@@ -142,6 +142,7 @@ export async function queryRango(
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   // Transactions dropped because they could not be processed, surfaced as a
   // count after the walk so a recurring mapping gap is visible.
   let skipped = 0
@@ -225,7 +226,7 @@ export async function queryRango(
       }
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
     // Do not throw - save progress since we query from oldest to newest
     // This ensures we don't lose transactions on transient failures
   }
@@ -238,7 +239,8 @@ export async function queryRango(
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

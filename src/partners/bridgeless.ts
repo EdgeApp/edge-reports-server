@@ -81,6 +81,9 @@ const PENDING_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 90
 
 const REQUEST_TIMEOUT_MS = 1000 * 60
 
+// The bridge module's 404 for a deposit it has no record of
+const MISSING_RECORD = 'transaction not found'
+
 // The bridge stores a chain's native coin under the zero address
 const NATIVE_ADDRESS = '0x0000000000000000000000000000000000000000'
 
@@ -189,6 +192,8 @@ interface ScanResult {
   deposits: Array<SubmittedDeposit & { height: number }>
   // Every height below this was read in full
   scannedTo: number
+  // What stopped the scan early
+  error?: string
 }
 
 /**
@@ -223,6 +228,9 @@ export const queryBridgeless = async (
     pluginParams
   )
 
+  // Anything that holds progress or stops the re-read fails the run
+  let queryError = scan.error
+
   // Date newly found orders now: the block time is all the scan knows them by
   for (const deposit of scan.deposits) {
     const orderId = makeOrderId(deposit)
@@ -240,11 +248,9 @@ export const queryBridgeless = async (
         isoDate
       }
     } catch (e) {
-      log.error(
-        `Bridgeless: cannot date order ${orderId} at height ${
-          deposit.height
-        }, progress is held: ${String(e)}`
-      )
+      queryError = `Bridgeless: cannot date order ${orderId} at height ${
+        deposit.height
+      }, progress is held: ${String(e)}`
       scan.scannedTo = Math.min(scan.scannedTo, deposit.height)
     }
   }
@@ -256,11 +262,9 @@ export const queryBridgeless = async (
     try {
       tokens = await fetchBridgeTokens(fetchJson)
     } catch (error) {
-      log.error(
-        `Bridgeless: cannot read the bridge token list, orders are re-read next run: ${String(
-          error
-        )}`
-      )
+      queryError = `Bridgeless: cannot read the bridge token list, orders are re-read next run: ${String(
+        error
+      )}`
     }
   }
   for (const orderId of Object.keys(pendingOrders)) {
@@ -269,25 +273,36 @@ export const queryBridgeless = async (
       stillPending[orderId] = pending
       continue
     }
+    let response: unknown
     try {
-      const response = asBridgeTransactionResponse(
-        await fetchJson(
-          `${LCD_URL}/cosmos/bridge/transactions/${pending.chainId}/${pending.txHash}/${pending.txIndex}`
-        )
+      response = await fetchJson(
+        `${LCD_URL}/cosmos/bridge/transactions/${pending.chainId}/${pending.txHash}/${pending.txIndex}`
       )
-      const standardTx = processBridgelessTx(
-        response.transaction,
-        pending.isoDate,
-        tokens
-      )
-      transactions.push(standardTx)
-      if (standardTx.status === 'complete') continue
     } catch (e) {
-      log.error(
-        `Bridgeless: cannot read order ${orderId}, retrying next run: ${String(
-          e
-        )}`
-      )
+      const readError = `Bridgeless: cannot read order ${orderId}, retrying next run: ${String(
+        e
+      )}`
+      // The bridge stores a record only once enough validators have submitted
+      // the deposit, so a missing one does not mean the endpoint is failing
+      if (String(e).includes(MISSING_RECORD)) log.error(readError)
+      else queryError = queryError ?? readError
+    }
+    if (response !== undefined) {
+      try {
+        const standardTx = processBridgelessTx(
+          asBridgeTransactionResponse(response).transaction,
+          pending.isoDate,
+          tokens
+        )
+        transactions.push(standardTx)
+        if (standardTx.status === 'complete') continue
+      } catch (e) {
+        log.error(
+          `Bridgeless: cannot process order ${orderId}, retrying next run: ${String(
+            e
+          )}`
+        )
+      }
     }
 
     const age = Date.now() - new Date(pending.isoDate).getTime()
@@ -302,7 +317,8 @@ export const queryBridgeless = async (
 
   return {
     settings: { latestHeight: scan.scannedTo, pendingOrders: stillPending },
-    transactions
+    transactions,
+    error: queryError
   }
 }
 
@@ -329,6 +345,7 @@ async function scanSubmittedDeposits(
   let scannedTo = startHeight
   let window = MAX_WINDOW
   let failures = 0
+  let error: string | undefined
 
   while (scannedTo < endHeight) {
     if (Date.now() - scanStart > SCAN_BUDGET_MS) {
@@ -368,14 +385,14 @@ async function scanSubmittedDeposits(
         )}`
       )
       if (failures >= MAX_WINDOW_FAILURES) {
-        log.error(
-          `Bridgeless: scan stopped at height ${scannedTo}, resuming next run`
-        )
+        error = `Bridgeless: scan stopped at height ${scannedTo}, resuming next run: ${String(
+          e
+        )}`
         break
       }
     }
   }
-  return { deposits, scannedTo }
+  return { deposits, scannedTo, error }
 }
 
 /**

@@ -193,6 +193,7 @@ export async function queryPaybis(
   if (lastCheckedTimestamp < 0) lastCheckedTimestamp = 0
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let retry = 0
   let skipped = 0
   let startTime = lastCheckedTimestamp
@@ -276,6 +277,7 @@ export async function queryPaybis(
         await snooze(60000 * retry)
       } else {
         // We can safely save our progress since we go from oldest to newest.
+        queryError = String(e)
         break
       }
     }
@@ -290,7 +292,8 @@ export async function queryPaybis(
 
   const out = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

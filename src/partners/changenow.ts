@@ -285,6 +285,7 @@ export const queryChangeNow = async (
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -366,6 +367,7 @@ export const queryChangeNow = async (
         await snooze(5000 * retry)
       } else {
         // We can safely save our progress since we go from oldest to newest.
+        queryError = String(e)
         break
       }
     }
@@ -383,7 +385,8 @@ export const queryChangeNow = async (
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

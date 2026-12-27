@@ -179,6 +179,7 @@ export const querySwapter = async (
   const startIsoDate = latestIsoDate
   let newLatestIsoDate = latestIsoDate
   let completed = false
+  let queryError: string | undefined
 
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
@@ -238,6 +239,7 @@ export const querySwapter = async (
         log.warn(`Snoozing ${5 * retry}s`)
         await snooze(5000 * retry)
       } else {
+        queryError = String(e)
         break
       }
     }
@@ -251,7 +253,8 @@ export const querySwapter = async (
 
   return {
     settings: { latestIsoDate: completed ? newLatestIsoDate : startIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
 }
 

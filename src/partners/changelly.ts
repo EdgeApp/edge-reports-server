@@ -332,10 +332,15 @@ export async function walkChangellyTxs(
   currencyMap: ChangellyCurrencyMap,
   cursor: ChangellyCursor,
   log: ScopedLog
-): Promise<{ settings: ChangellyCursor; transactions: StandardTx[] }> {
+): Promise<{
+  settings: ChangellyCursor
+  transactions: StandardTx[]
+  error?: string
+}> {
   const { latestTimeStamp } = cursor
   let { firstAttempt, offset } = cursor
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let newLatestTimeStamp = latestTimeStamp
   let done = false
   let walkComplete = false
@@ -385,7 +390,8 @@ export async function walkChangellyTxs(
     }
     walkComplete = true
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
+    log.error(queryError)
   }
   return {
     settings: {
@@ -396,7 +402,8 @@ export async function walkChangellyTxs(
       firstAttempt,
       offset
     },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
 }
 

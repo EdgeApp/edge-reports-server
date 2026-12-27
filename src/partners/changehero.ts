@@ -338,7 +338,6 @@ const defaultFetchChangeHeroPage: FetchChangeHeroPage = async (
 
   if (!response.ok) {
     const text = await response.text()
-    log.error(text)
     throw new Error(text)
   }
 
@@ -365,6 +364,7 @@ export async function queryChangeHero(
   const currencyCache = await loadCurrencies(apiKey, log)
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -405,13 +405,14 @@ export async function queryChangeHero(
     }
     completed = true
   } catch (e) {
-    log.error(`Stopped at offset ${offset}, cursor kept: ${String(e)}`)
+    queryError = String(e)
   }
   const out = {
     settings: {
       latestIsoDate: completed ? newestIsoDate : latestIsoDate
     },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

@@ -50,6 +50,7 @@ export async function queryTransak(
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let apiKey: string
 
   let { offset = 0 } = pluginParams.settings
@@ -71,7 +72,8 @@ export async function queryTransak(
       const result = await fetch(url)
       resultJSON = asTransakResult(await result.json())
     } catch (e) {
-      log.error(String(e))
+      queryError = String(e)
+      log.error(queryError)
       break
     }
     const txs = resultJSON.response
@@ -92,7 +94,8 @@ export async function queryTransak(
 
   const out: PluginResult = {
     settings: { offset },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

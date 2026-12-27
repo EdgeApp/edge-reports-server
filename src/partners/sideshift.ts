@@ -348,13 +348,18 @@ async function querySideshiftAccount(
   fetchOrders: FetchSideshiftOrders,
   processOrder: ProcessSideshiftOrder,
   log: ScopedLog
-): Promise<{ transactions: StandardTx[]; latestIsoDate: string }> {
+): Promise<{
+  transactions: StandardTx[]
+  latestIsoDate: string
+  error?: string
+}> {
   let latestIsoDate = initialLatestIsoDate
 
   let lastCheckedTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (lastCheckedTimestamp < 0) lastCheckedTimestamp = 0
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let retry = 0
   let startTime = lastCheckedTimestamp
 
@@ -393,12 +398,13 @@ async function querySideshiftAccount(
         await snooze(5000 * retry)
       } else {
         // We can safely save our progress since we go from oldest to newest.
+        queryError = String(e)
         break
       }
     }
   }
 
-  return { transactions: standardTxs, latestIsoDate }
+  return { transactions: standardTxs, latestIsoDate, error: queryError }
 }
 
 export async function querySideshift(
@@ -417,6 +423,7 @@ export async function querySideshift(
   const accounts = getSideshiftAccounts(apiKeys)
 
   const standardTxs: StandardTx[] = []
+  const errors: string[] = []
   const newAccountCursors: { [affiliateId: string]: string } = {}
   let overallLatestIsoDate = legacyLatestIsoDate
 
@@ -432,7 +439,7 @@ export async function querySideshift(
       index === 0 ? legacyLatestIsoDate : DEFAULT_LATEST_ISO_DATE
     const startCursor = accountCursors[account.affiliateId] ?? fallbackCursor
 
-    const { transactions, latestIsoDate } = await querySideshiftAccount(
+    const { transactions, latestIsoDate, error } = await querySideshiftAccount(
       account,
       startCursor,
       fetchOrders,
@@ -441,6 +448,7 @@ export async function querySideshift(
     )
 
     standardTxs.push(...transactions)
+    if (error != null) errors.push(`${account.affiliateId}: ${error}`)
     newAccountCursors[account.affiliateId] = latestIsoDate
     if (latestIsoDate > overallLatestIsoDate) {
       overallLatestIsoDate = latestIsoDate
@@ -452,7 +460,8 @@ export async function querySideshift(
       latestIsoDate: overallLatestIsoDate,
       accounts: newAccountCursors
     },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: errors.length > 0 ? errors.join('; ') : undefined
   }
   return out
 }

@@ -434,7 +434,6 @@ export async function queryBanxa(
       startDate = endDate
     } catch (e) {
       queryError = String(e)
-      log.error(queryError)
 
       // We can safely save our progress since we go from oldest to newest.
       break

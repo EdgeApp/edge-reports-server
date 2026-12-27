@@ -219,6 +219,7 @@ describe('walkChangellyTxs', () => {
     ])
     expect(result.settings.latestTimeStamp).to.equal(1780272000)
     expect(errors).to.have.length(1)
+    expect(result.error).to.equal(errors[0])
   })
 
   it('skips and logs an unprocessable order and walks past it', async () => {
@@ -248,6 +249,7 @@ describe('walkChangellyTxs', () => {
     expect(errors).to.have.length(1)
     expect(errors[0]).to.include('skipping unprocessable order')
     expect(errors[0]).to.include('cl-bad')
+    expect(result.error).to.equal(undefined)
   })
 
   it('advances a first-attempt cursor on error, resuming from its offset', async () => {

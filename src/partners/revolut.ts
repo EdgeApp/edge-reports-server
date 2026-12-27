@@ -282,6 +282,7 @@ export async function queryRevolut(
   let skip = 0
   let retry = 0
   let completed = false
+  let queryError: string | undefined
 
   let page = 0
   for (; page < MAX_PAGES; page++) {
@@ -313,6 +314,7 @@ export async function queryRevolut(
         await snooze(5000 * retry)
       } else {
         // Give up without advancing progress so the remainder is re-queried.
+        queryError = String(e)
         break
       }
     }
@@ -335,7 +337,8 @@ export async function queryRevolut(
 
   return {
     settings: { latestIsoDate: completed ? latestIsoDate : savedIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
 }
 

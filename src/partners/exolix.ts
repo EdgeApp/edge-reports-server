@@ -239,6 +239,7 @@ export async function queryExolix(
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -284,14 +285,15 @@ export async function queryExolix(
       }
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
     // Do not throw as we can just exit and save our progress since the API allows querying
     // from oldest to newest.
   }
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

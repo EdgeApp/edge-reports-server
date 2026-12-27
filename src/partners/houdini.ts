@@ -270,6 +270,8 @@ export interface HoudiniWalk {
   nowMs: number
   /** Whether the window was read to its last page */
   complete: boolean
+  /** What stopped the read before the last page, when an error did */
+  ordersError: string | undefined
   /** Orders that could not be processed, each logged as it was skipped */
   skipped: number
   standardTxs: StandardTx[]
@@ -377,8 +379,15 @@ export const queryHoudini = async (
 
   const walk = async (): Promise<HoudiniWalk> =>
     await walkHoudini(pluginParams, apiKey, apiSecret, fetchPage, fetchModes)
-  const { nowMs, complete, skipped, standardTxs, events, eventsError } =
-    walkCache == null ? await walk() : await walkCache.get(apiKey, walk)
+  const {
+    nowMs,
+    complete,
+    ordersError,
+    skipped,
+    standardTxs,
+    events,
+    eventsError
+  } = walkCache == null ? await walk() : await walkCache.get(apiKey, walk)
 
   const windowStart = nowMs - RETENTION_MS
   const from = new Date(windowStart).toISOString()
@@ -394,10 +403,10 @@ export const queryHoudini = async (
     )
   }
 
+  let queryError: string | undefined
   if (!complete) {
-    log.error(
-      `Houdini: the order window was not read to the end; progress is held at ${latestIsoDate}`
-    )
+    queryError = `Houdini: the order window was not read to the end: ${ordersError ??
+      'too many pages'}; progress is held at ${latestIsoDate}`
   }
   if (skipped > 0) {
     log.error(
@@ -421,7 +430,11 @@ export const queryHoudini = async (
         ).toISOString()} and will never be reported; fix the PostHog lookup before then`
       )
     }
-    return { settings: { latestIsoDate }, transactions: [] }
+    return {
+      settings: { latestIsoDate },
+      transactions: [],
+      error: `Houdini: swap mode lookup failed: ${eventsError}`
+    }
   }
 
   const transactions: StandardTx[] = []
@@ -442,7 +455,8 @@ export const queryHoudini = async (
     // Progress marks the end of the last fully read window, so the next run
     // can tell whether it fell behind the 48-hour retention.
     settings: { latestIsoDate: complete ? to : latestIsoDate },
-    transactions
+    transactions,
+    error: queryError
   }
 }
 
@@ -490,6 +504,7 @@ async function walkHoudini(
   const standardTxs = new Map<string, StandardTx>()
   let skipped = 0
   let complete = false
+  let ordersError: string | undefined
   let retry = 0
 
   for (let page = 1; page <= MAX_PAGES; ) {
@@ -500,7 +515,10 @@ async function walkHoudini(
       log.error(String(e))
 
       retry++
-      if (retry > MAX_RETRIES) break
+      if (retry > MAX_RETRIES) {
+        ordersError = String(e)
+        break
+      }
       log.warn(`Snoozing ${5 * retry}s`)
       await snooze(5000 * retry)
       continue
@@ -511,7 +529,8 @@ async function walkHoudini(
     try {
       result = asHoudiniPage(body)
     } catch (e) {
-      log.error(`Houdini: unexpected response shape: ${String(e)}`)
+      ordersError = `Houdini: unexpected response shape: ${String(e)}`
+      log.error(ordersError)
       break
     }
 
@@ -547,6 +566,7 @@ async function walkHoudini(
   return {
     nowMs,
     complete,
+    ordersError,
     skipped,
     standardTxs: [...standardTxs.values()],
     events,

@@ -551,6 +551,26 @@ describe('queryHoudini', function() {
     expect(params.warnings[0]).to.include('first run')
   })
 
+  it('fails when the window has too many pages', async function() {
+    const orders = Array.from({ length: 100 }, (_, i) =>
+      makeOrder({ houdiniId: `a${i}` })
+    )
+    const latestIsoDate = new Date(Date.now() - HOUR).toISOString()
+    const params = makeParams({
+      apiKeys: { apiKey: 'key', apiSecret: 'secret' },
+      settings: { latestIsoDate }
+    })
+    const result = await queryHoudini(
+      params,
+      'swap',
+      async () => ({ orders, totalPages: 100000 }),
+      noModes
+    )
+
+    expect(result.error).to.include('too many pages')
+    expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
+  })
+
   it('holds progress when a page has the wrong shape', async function() {
     let calls = 0
     const fetchPage: FetchHoudiniPage = async () => {
@@ -572,6 +592,7 @@ describe('queryHoudini', function() {
     expect(params.errors.some(e => e.includes('unexpected response'))).to.equal(
       true
     )
+    expect(result.error).to.include('unexpected response')
   })
 })
 
@@ -767,6 +788,7 @@ describe('makeHoudiniWalkCache', function() {
   const makeWalk = (nowMs: number): HoudiniWalk => ({
     nowMs,
     complete: true,
+    ordersError: undefined,
     skipped: 0,
     standardTxs: [],
     events: undefined,
@@ -914,6 +936,7 @@ describe('queryHoudini shared walk', function() {
       )
       expect(result.transactions).to.deep.equal([])
       expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
+      expect(result.error).to.include('PostHog error 503')
     }
   })
 })

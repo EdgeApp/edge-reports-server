@@ -110,6 +110,7 @@ export async function queryLifi(
   if (lastCheckedTimestamp < 0) lastCheckedTimestamp = 0
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   // Transfers dropped because they could not be processed, surfaced as a
   // count after the walk so a recurring mapping gap is visible.
   let skipped = 0
@@ -156,6 +157,7 @@ export async function queryLifi(
         await snooze(60000 * retry)
       } else {
         // We can safely save our progress since we go from oldest to newest.
+        queryError = String(e)
         break
       }
     }
@@ -170,7 +172,8 @@ export async function queryLifi(
 
   const out = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

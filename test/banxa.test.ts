@@ -189,18 +189,18 @@ describe('queryBanxa', () => {
     expect(io.orderUrls).to.have.length(5)
     expect(io.snoozes).to.deep.equal([2000, 4000, 6000, 8000])
     expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
-    expect(params.errors[0]).to.include('500 - down')
+    expect(result.error).to.include('500 - down')
   })
 
   for (const status of [401, 403]) {
     it(`fails on a ${status} without retrying`, async () => {
       const io = makeIo(() => new Response('denied', { status }))
       const params = makeParams(daysAgo(1))
-      await queryBanxa(params, io)
+      const result = await queryBanxa(params, io)
 
       expect(io.orderUrls).to.have.length(1)
       expect(io.snoozes).to.deep.equal([])
-      expect(params.errors[0]).to.include(`${status} - denied`)
+      expect(result.error).to.include(`${status} - denied`)
     })
   }
 
