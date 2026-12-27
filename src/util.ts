@@ -161,7 +161,7 @@ export const retryFetch = async (
       if (err.code?.includes('ETIMEDOUT') !== true) {
         throw err
       }
-      await snooze(5000 * retries)
+      if (retries < maxRetries) await snooze(5000 * retries)
     }
   }
   throw err
