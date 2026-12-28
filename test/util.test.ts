@@ -2,7 +2,7 @@ import { assert, expect } from 'chai'
 import http from 'http'
 import { describe, it } from 'mocha'
 import { AddressInfo } from 'net'
-import { Response } from 'node-fetch'
+import { FetchError, Response } from 'node-fetch'
 
 import {
   createQuarterBuckets,
@@ -67,11 +67,85 @@ describe('fetchWithBackoff', () => {
   it('caps the response body in its error', async () => {
     const body = `outage ${'x'.repeat(10000)}`
     const message = await getMessage(
-      fetchWithBackoff(async () => new Response(body, { status: 403 }), 'Oops')
+      fetchWithBackoff(
+        async () => new Response(body, { status: 403 }),
+        'Oops',
+        { warn: () => undefined }
+      )
     )
     expect(message).to.include('Oops: 403 - outage')
     expect(message).to.include('(attempt 1)')
     expect(message.length).to.be.below(400)
+  })
+
+  it('keeps the status when the body of a refusal cannot be read', async () => {
+    let requests = 0
+    const refusal = new Response('', { status: 401 })
+    refusal.text = async () => {
+      throw new FetchError('Premature close', 'system')
+    }
+    const message = await getMessage(
+      fetchWithBackoff(
+        async () => {
+          requests++
+          return refusal
+        },
+        'Oops',
+        { warn: () => undefined }
+      )
+    )
+    expect(requests).to.equal(1)
+    expect(message).to.include('Oops: 401 - the body could not be read')
+  })
+
+  it('retries, then warns once about the last failure', async () => {
+    const warnings: string[] = []
+    const pauses: number[] = []
+    let requests = 0
+    const seen: Array<string | undefined> = []
+    const cut = new Response('')
+    cut.json = async () => {
+      throw new FetchError('Premature close', 'system')
+    }
+    const body = await fetchWithBackoff(
+      async lastFailure => {
+        requests++
+        seen.push(lastFailure)
+        if (requests === 1) throw new FetchError('socket hang up', 'system')
+        if (requests === 2) return new Response('', { status: 503 })
+        return requests === 3 ? cut : new Response('{"a":1}')
+      },
+      'Oops',
+      { warn: (message: string) => warnings.push(message) },
+      async ms => {
+        pauses.push(ms)
+      }
+    )
+    expect(body).to.eql({ a: 1 })
+    expect(warnings).to.eql([
+      'Oops: worked on attempt 4, last failure: FetchError: Premature close'
+    ])
+    expect(seen[0]).to.equal(undefined)
+    expect(seen[1]).to.include('socket hang up')
+    expect(seen[2]).to.equal('503')
+    expect(pauses).to.eql([2000, 4000, 6000])
+  })
+
+  it('gives up on a connection that keeps failing', async () => {
+    let requests = 0
+    const message = await getMessage(
+      fetchWithBackoff(
+        async () => {
+          requests++
+          throw new FetchError('socket hang up', 'system')
+        },
+        'Oops',
+        { warn: () => undefined },
+        async () => undefined
+      )
+    )
+    expect(requests).to.equal(5)
+    expect(message).to.include('Oops: FetchError: socket hang up (attempt 5)')
   })
 })
 

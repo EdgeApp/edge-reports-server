@@ -176,7 +176,10 @@ describe('queryBanxa', () => {
     expect(io.orderUrls[0]).to.equal(io.orderUrls[1])
     expect(result.transactions.length).to.be.greaterThan(0)
     expect(params.errors).to.deep.equal([])
-    expect(params.warnings).to.deep.equal([])
+    expect(params.warnings).to.have.length(1)
+    expect(params.warnings[0]).to.include(
+      'worked on attempt 2, last failure: 429'
+    )
   })
 
   it('gives up on a persistent 5xx after the retry limit', async () => {

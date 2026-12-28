@@ -1,4 +1,9 @@
-import fetch, { RequestInfo, RequestInit, Response } from 'node-fetch'
+import fetch, {
+  FetchError,
+  RequestInfo,
+  RequestInit,
+  Response
+} from 'node-fetch'
 
 import { config } from './config'
 import { ScopedLog } from './types'
@@ -192,30 +197,65 @@ const MAX_BACKOFF_ATTEMPTS = 5
 // Enough for an API's own message. An outage page can run to many kilobytes.
 const MAX_ERROR_BODY_LENGTH = 300
 
+/** A failure that a later request may not hit, such as a timeout or a 503. */
+export class TransientError extends Error {}
+
 /**
- * Retries rate limiting and server errors, calling `makeRequest` again for each
- * attempt. Any other failed response, such as a 401 or 403, throws right away.
+ * Reads a JSON response. Retries failed connections, bodies that cannot be read,
+ * rate limiting and server errors, calling `makeRequest` again for each attempt
+ * with the failure before it. Any other failed response, such as a 401 or 403,
+ * throws right away. Giving up after the last attempt throws a `TransientError`.
  */
 export const fetchWithBackoff = async (
-  makeRequest: () => Promise<Response>,
+  makeRequest: (lastFailure?: string) => Promise<Response>,
   errorPrefix: string,
+  log: Pick<ScopedLog, 'warn'>,
   pause: typeof snooze = snooze
-): Promise<Response> => {
+): Promise<unknown> => {
   let attempt = 0
+  let lastFailure: string | undefined
   while (true) {
     attempt++
-    const response = await makeRequest()
-    if (response.ok) return response
-
-    const isTransient = response.status === 429 || response.status >= 500
-    if (!isTransient || attempt === MAX_BACKOFF_ATTEMPTS) {
-      const text = (await response.text()).slice(0, MAX_ERROR_BODY_LENGTH)
-      throw new Error(
-        `${errorPrefix}: ${response.status} - ${text} (attempt ${attempt})`
-      )
+    let failedResponse: Response | undefined
+    try {
+      const response = await makeRequest(lastFailure)
+      if (response.ok) {
+        const body: unknown = await response.json()
+        if (lastFailure != null) {
+          log.warn(
+            `${errorPrefix}: worked on attempt ${attempt}, last failure: ${lastFailure}`
+          )
+        }
+        return body
+      }
+      failedResponse = response
+      lastFailure = String(response.status)
+    } catch (error) {
+      if (!(error instanceof FetchError)) throw error
+      lastFailure = String(error)
     }
 
+    const isTransient =
+      failedResponse == null ||
+      failedResponse.status === 429 ||
+      failedResponse.status >= 500
+    if (!isTransient || attempt === MAX_BACKOFF_ATTEMPTS) {
+      const text =
+        failedResponse == null
+          ? ''
+          : ` - ${await readErrorText(failedResponse)}`
+      const message = `${errorPrefix}: ${lastFailure}${text} (attempt ${attempt})`
+      throw isTransient ? new TransientError(message) : new Error(message)
+    }
     await pause(2000 * attempt)
+  }
+}
+
+const readErrorText = async (response: Response): Promise<string> => {
+  try {
+    return (await response.text()).slice(0, MAX_ERROR_BODY_LENGTH)
+  } catch (error) {
+    return `the body could not be read, ${String(error)}`
   }
 }
 

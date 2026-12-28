@@ -152,19 +152,23 @@ async function fetchBanxaCoins(
   // Fetch both buy and sell to get all coins
   for (const orderType of ['buy', 'sell']) {
     const url = `https://api.banxa.com/${partnerId}/v2/crypto/${orderType}`
-    const response = await fetchWithBackoff(
+    const rawCoins = await fetchWithBackoff(
       async () =>
-        await io.fetch(url, {
-          headers: {
-            'x-api-key': apiKeyV2,
-            Accept: 'application/json'
-          }
-        }),
+        await io.fetch(
+          url,
+          {
+            headers: {
+              'x-api-key': apiKeyV2,
+              Accept: 'application/json'
+            }
+          },
+          1
+        ),
       `Failed to fetch Banxa ${orderType} coins`,
+      log,
       io.snooze
     )
 
-    const rawCoins = await response.json()
     const coins = asBanxaCryptoResponse(rawCoins)
 
     for (const coin of coins) {
@@ -405,7 +409,7 @@ export async function queryBanxa(
           `Querying ${startDate}->${endDate}, limit=${PAGE_LIMIT} page=${page}`
         )
         const currentPage = page
-        const response = await fetchWithBackoff(
+        const reply = await fetchWithBackoff(
           async () =>
             await fetchBanxaAPI(
               partnerUrl,
@@ -418,10 +422,10 @@ export async function queryBanxa(
               io
             ),
           `Failed to fetch Banxa orders from ${startDate}`,
+          log,
           io.snooze
         )
 
-        const reply = await response.json()
         const jsonObj = asBanxaResult(reply)
         const txs = jsonObj.data.orders
         await processBanxaOrders(txs, ssFormatTxs, pluginParams, log, io)
@@ -485,7 +489,8 @@ async function fetchBanxaAPI(
     'Content-Type': 'application/json'
   }
 
-  return await io.fetch(`${partnerUrl}${apiQuery}`, { headers: headers })
+  // The caller retries, with a fresh nonce for each attempt
+  return await io.fetch(`${partnerUrl}${apiQuery}`, { headers }, 1)
 }
 
 async function processBanxaOrders(
