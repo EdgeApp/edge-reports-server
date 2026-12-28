@@ -106,10 +106,22 @@ export function planTxUpdate<T extends StandardTx>(
   }
   const tx = keepKnownChainFields(storedTx, {
     ...newTx,
-    paymentType: newTx.paymentType ?? storedTx.paymentType
+    paymentType: newTx.paymentType ?? storedTx.paymentType,
+    usdValue: isPriceKept(storedTx, newTx) ? storedTx.usdValue : newTx.usdValue
   })
   return { tx, changedFields: checkUpdateTx(storedTx, tx) }
 }
+
+/**
+ * True if a read without a USD value names the amounts that were priced before.
+ * Writing it as read would drop the order from the volume until the rates
+ * engine prices it again. The rates engine also fills in a payout amount of 0.
+ */
+const isPriceKept = (storedTx: StandardTx, newTx: StandardTx): boolean =>
+  newTx.usdValue < 0 &&
+  storedTx.usdValue >= 0 &&
+  newTx.depositAmount === storedTx.depositAmount &&
+  (newTx.payoutAmount === 0 || newTx.payoutAmount === storedTx.payoutAmount)
 
 /**
  * Keep the newest transaction of each order, since the database holds one

@@ -85,6 +85,20 @@ describe('planTxUpdate', () => {
     expect(lostTx).to.equal(stored)
   })
 
+  it('keeps a stored price while the amounts stay the same', () => {
+    const fresh = { ...storedTx, status: 'refunded' as const, usdValue: -1 }
+    const plan = planTxUpdate(storedTx, fresh)
+    expect(plan.changedFields).to.eql(['status'])
+    expect(plan.tx.usdValue).to.equal(1000)
+
+    const unfilled = planTxUpdate(storedTx, { ...fresh, payoutAmount: 0 })
+    expect(unfilled.tx.usdValue).to.equal(1000)
+    const moved = planTxUpdate(storedTx, { ...fresh, depositAmount: 0.02 })
+    expect(moved.tx.usdValue).to.equal(-1)
+    const priced = planTxUpdate(storedTx, { ...fresh, usdValue: 990 })
+    expect(priced.tx.usdValue).to.equal(990)
+  })
+
   it('compares creation times when the stored payment names no id', () => {
     const fresh = (seconds: number): StandardTx => ({
       ...storedTx,
