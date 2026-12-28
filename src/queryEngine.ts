@@ -222,28 +222,24 @@ export async function queryEngine(): Promise<void> {
 const filterAddNewTxs = async (
   pluginId: string,
   dbTransactions: nano.DocumentScope<StandardTx>,
-  docIds: string[],
   transactions: StandardTx[],
   log: ScopedLog,
   lostTxs: StandardTx[],
   getPaymentId?: PartnerPlugin['getPaymentId']
 ): Promise<void> => {
-  if (docIds.length < 1 || transactions.length < 1) return
+  const docIds = transactions.map(tx => `${pluginId}:${tx.orderId}`)
   const queryResults = await dbTransactions.fetch(
     { keys: docIds },
     { include_docs: true }
   )
 
   const newDocs: DbTx[] = []
-  for (const docId of docIds) {
+  for (let i = 0; i < transactions.length; i++) {
+    const tx = transactions[i]
+    const docId = docIds[i]
     const queryResult = queryResults.rows.find(
       doc => 'id' in doc && doc.id === docId && doc.doc != null
     )
-    const orderId = docId.split(':')[1] ?? ''
-    const tx = transactions.find(tx => tx.orderId === orderId)
-    if (tx == null) {
-      throw new Error(`Cant find tx from docId ${docId}`)
-    }
 
     if (
       queryResult == null ||
@@ -319,39 +315,21 @@ async function insertTransactions(
   const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
     'reports_transactions'
   )
-  let docIds: string[] = []
-  let startIndex = 0
-  for (let i = 0; i < transactions.length; i++) {
-    const transaction = transactions[i]
-    transaction.orderId = transaction.orderId.toLowerCase()
-    const key = `${pluginId}:${transaction.orderId}`
-    docIds.push(key)
-
-    // Collect a batch of docIds
-    if (docIds.length < BULK_FETCH_SIZE) continue
-
-    log(`[insertTransactions] ${startIndex} to ${i} of ${transactions.length}`)
+  for (let start = 0; start < transactions.length; start += BULK_FETCH_SIZE) {
+    const batch = transactions.slice(start, start + BULK_FETCH_SIZE)
+    for (const tx of batch) tx.orderId = tx.orderId.toLowerCase()
+    if (batch.length === BULK_FETCH_SIZE) {
+      log(`[insertTransactions] ${start} of ${transactions.length}`)
+    }
     await filterAddNewTxs(
       pluginId,
       dbTransactions,
-      docIds,
-      transactions,
+      batch,
       log,
       lostTxs,
       getPaymentId
     )
-    docIds = []
-    startIndex = i + 1
   }
-  await filterAddNewTxs(
-    pluginId,
-    dbTransactions,
-    docIds,
-    transactions,
-    log,
-    lostTxs,
-    getPaymentId
-  )
 }
 
 interface RunPluginParams {
