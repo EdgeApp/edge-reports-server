@@ -2,7 +2,7 @@ import { Semaphore } from 'async-mutex'
 import nano from 'nano'
 
 import { config } from './config'
-import { pagination } from './dbutils'
+import { fetchProgress, pagination } from './dbutils'
 import { banxa } from './partners/banxa'
 import { bitaccess } from './partners/bitaccess'
 import { bitrefill } from './partners/bitrefill'
@@ -52,7 +52,6 @@ import {
   asApp,
   asApps,
   asDisablePartnerQuery,
-  asProgressSettings,
   DbTx,
   DisablePartnerQuery,
   PartnerPlugin,
@@ -363,26 +362,11 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     // get progress cache to see where previous query ended
     log(`[runPlugin] Starting with plugin:${pluginId}`)
     const progressCacheFileName = `${app.appId.toLowerCase()}:${partnerId}`
-    const out = await dbProgress.get(progressCacheFileName).catch(e => {
-      if (e.error != null && e.error === 'not_found') {
-        log(`[runPlugin] Previous Progress Record Not Found`)
-        return {}
-      } else {
-        log.error('[runPlugin] Error fetching progress', e)
-      }
-    })
-
-    // initialize progress settings if unrecognized format
-    let progressSettings: ReturnType<typeof asProgressSettings>
-    try {
-      progressSettings = asProgressSettings(out)
-    } catch (e) {
-      progressSettings = {
-        progressCache: {},
-        _id: undefined,
-        _rev: undefined
-      }
-    }
+    const progressSettings = await fetchProgress(
+      dbProgress,
+      progressCacheFileName,
+      log
+    )
 
     // set apiKeys and settings for use in partner's function
     const { apiKeys } = app.partnerIds[partnerId]

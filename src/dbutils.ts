@@ -1,8 +1,20 @@
-import { asArray, asNumber, asObject, asOptional, asString } from 'cleaners'
+import {
+  asArray,
+  asMaybe,
+  asNumber,
+  asObject,
+  asOptional,
+  asString
+} from 'cleaners'
 import nano from 'nano'
 
 import { config } from './config'
-import { AnalyticsResult, asCacheQuery, ScopedLog } from './types'
+import {
+  AnalyticsResult,
+  asCacheQuery,
+  asProgressSettings,
+  ScopedLog
+} from './types'
 import { promiseTimeout } from './util'
 
 const BATCH_ADVANCE = 100
@@ -61,6 +73,29 @@ export const pagination = async <T>(
     throw new Error(
       `${numErrors} document(s) were not written, first ${firstError}`
     )
+  }
+}
+
+const asNanoError = asObject({ error: asString })
+
+/**
+ * Reads a partner's saved progress, which is empty before its first run. Throws
+ * if the read fails or the record is malformed, since a run without its progress
+ * would start from the beginning and then save over the record.
+ */
+export const fetchProgress = async (
+  database: Pick<nano.DocumentScope<unknown>, 'get'>,
+  progressId: string,
+  log: ScopedLog
+): Promise<ReturnType<typeof asProgressSettings>> => {
+  try {
+    return asProgressSettings(await database.get(progressId))
+  } catch (error) {
+    if (asMaybe(asNanoError)(error)?.error !== 'not_found') {
+      throw new Error(`Error fetching progress: ${String(error)}`)
+    }
+    log(`[runPlugin] Previous Progress Record Not Found`)
+    return { _id: undefined, _rev: undefined, progressCache: {} }
   }
 }
 
