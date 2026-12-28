@@ -25,12 +25,18 @@ export const asDbReq = asObject({
 
 export type DbReq = ReturnType<typeof asDbReq>
 
+/**
+ * Writes documents in batches. Throws after the last batch if the database
+ * refused any document, such as one that changed since it was read. The error
+ * holds the count and the first cause, and the caller logs it.
+ */
 export const pagination = async <T>(
   txArray: any[],
-  partition: nano.DocumentScope<T>,
+  partition: Pick<nano.DocumentScope<T>, 'bulk'>,
   log: ScopedLog
 ): Promise<void> => {
   let numErrors = 0
+  let firstError: string | undefined
   for (let offset = 0; offset < txArray.length; offset += BATCH_ADVANCE) {
     let advance = BATCH_ADVANCE
     if (offset + BATCH_ADVANCE > txArray.length) {
@@ -46,14 +52,16 @@ export const pagination = async <T>(
     log(`[pagination] Processed ${offset + advance} txArray.`)
     for (const doc of docs) {
       if (doc.error != null) {
-        log.error(
-          `[pagination] There was an error in the batch ${doc.error}.  id: ${doc.id}. revision: ${doc.rev}`
-        )
         numErrors++
+        firstError = firstError ?? `${doc.id}: ${doc.error}`
       }
     }
   }
-  log(`[pagination] total errors: ${numErrors}`)
+  if (firstError != null) {
+    throw new Error(
+      `${numErrors} document(s) were not written, first ${firstError}`
+    )
+  }
 }
 
 export const cacheAnalytic = async (

@@ -283,16 +283,11 @@ const filterAddNewTxs = async (
   }
 
   if (newDocs.length === 0) return
-  try {
-    await promiseTimeout(
-      'pagination',
-      pagination(newDocs, dbTransactions, log),
-      log
-    )
-  } catch (e) {
-    log.error('[filterAddNewTxs] Error doing bulk transaction insert', e)
-    throw e
-  }
+  await promiseTimeout(
+    'pagination',
+    pagination(newDocs, dbTransactions, log),
+    log
+  )
 }
 
 // Every run re-reads its lookback, and would report the same dropped payments
@@ -315,20 +310,30 @@ async function insertTransactions(
   const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
     'reports_transactions'
   )
+  // A failed batch does not hold up the orders after it
+  const failures: string[] = []
   for (let start = 0; start < transactions.length; start += BULK_FETCH_SIZE) {
     const batch = transactions.slice(start, start + BULK_FETCH_SIZE)
     for (const tx of batch) tx.orderId = tx.orderId.toLowerCase()
     if (batch.length === BULK_FETCH_SIZE) {
       log(`[insertTransactions] ${start} of ${transactions.length}`)
     }
-    await filterAddNewTxs(
-      pluginId,
-      dbTransactions,
-      batch,
-      log,
-      lostTxs,
-      getPaymentId
-    )
+    try {
+      await filterAddNewTxs(
+        pluginId,
+        dbTransactions,
+        batch,
+        log,
+        lostTxs,
+        getPaymentId
+      )
+    } catch (error) {
+      // The error object can hold the documents, so only its message is kept
+      failures.push(String(error))
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`${failures.length} batch(es) failed, first ${failures[0]}`)
   }
 }
 
