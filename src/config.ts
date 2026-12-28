@@ -8,6 +8,10 @@ export const asConfig = asObject({
     'http://username:password@localhost:5984'
   ),
   httpPort: asOptional(asNumber, 8008),
+
+  /** Signs partner requests whose secrets live on the info server */
+  infoServerAddress: asOptional(asString, 'https://info1.edge.app'),
+
   bog: asOptional(asObject({ apiKey: asString }), { apiKey: '' }),
 
   /** Only run specific appIds (e.g. edge, coinhub, etc) */

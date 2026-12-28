@@ -1,8 +1,9 @@
 import { expect } from 'chai'
+import { createHmac } from 'crypto'
 import { createServer, Server } from 'http'
 import { after, before, beforeEach, describe, it } from 'mocha'
 import { AddressInfo } from 'net'
-import { Response } from 'node-fetch'
+import { RequestInit, Response } from 'node-fetch'
 
 import { config } from '../src/config'
 import { BanxaIo, queryBanxa } from '../src/partners/banxa'
@@ -30,9 +31,9 @@ const makeParams = (
     apiKeys: {
       apiKey: 'key',
       apiKeyV2: 'keyV2',
+      hmacUser: 'banxaTest',
       partnerId: 'edge',
-      partnerUrl: 'https://banxa.test',
-      secret: 'secret'
+      partnerUrl: 'https://banxa.test'
     },
     settings: { latestIsoDate },
     log,
@@ -65,27 +66,62 @@ const makeOrder = (overrides: { [key: string]: unknown } = {}): unknown => ({
 
 const coinCatalog = [{ id: 'BTC', blockchains: [{ id: 'BTC' }] }]
 
+const sign = (data: string): string =>
+  createHmac('sha256', 'info server secret')
+    .update(data)
+    .digest('hex')
+
+/** Signs the way the info server's `createHmac` route does. */
+const signResponse = (init?: RequestInit): Response =>
+  jsonResponse({ signature: sign(JSON.parse(String(init?.body)).data) })
+
+interface RecordedRequest {
+  url: string
+  init?: RequestInit
+}
+
+interface TestIo extends BanxaIo {
+  orderRequests: RecordedRequest[]
+  orderUrls: string[]
+  signRequests: RecordedRequest[]
+  snoozes: number[]
+}
+
 /**
  * Answers the orders endpoint from `respondToOrders`, called with the zero-based
- * request count, and the coin catalog from `respondToCatalog`. Snoozes return at
- * once and are recorded rather than slept.
+ * request count, the coin catalog from `respondToCatalog`, and the info server
+ * from `respondToSign`. Snoozes return at once and are recorded rather than
+ * slept.
  */
 const makeIo = (
   respondToOrders: (requestIndex: number) => Response,
   respondToCatalog: (requestIndex: number) => Response = () =>
-    jsonResponse(coinCatalog)
-): BanxaIo & { orderUrls: string[]; snoozes: number[] } => {
+    jsonResponse(coinCatalog),
+  respondToSign: (requestIndex: number, init?: RequestInit) => Response = (
+    _requestIndex,
+    init
+  ) => signResponse(init)
+): TestIo => {
+  const orderRequests: RecordedRequest[] = []
+  const signRequests: RecordedRequest[] = []
   const orderUrls: string[] = []
   const snoozes: number[] = []
   let catalogRequests = 0
   return {
+    orderRequests,
     orderUrls,
+    signRequests,
     snoozes,
-    fetch: async request => {
+    fetch: async (request, init) => {
       const url = String(request)
       if (url.includes('/v2/crypto/')) {
         return respondToCatalog(catalogRequests++)
       }
+      if (url.includes('/v1/createHmac/')) {
+        signRequests.push({ url, init })
+        return respondToSign(signRequests.length - 1, init)
+      }
+      orderRequests.push({ url, init })
       orderUrls.push(url)
       return respondToOrders(orderUrls.length - 1)
     },
@@ -202,6 +238,74 @@ describe('queryBanxa', () => {
       expect(params.errors[0]).to.include(`${status} - denied`)
     })
   }
+
+  it('authorizes each orders request with an info server signature', async () => {
+    const io = makeIo(() => ordersResponse())
+    await queryBanxa(makeParams(daysAgo(1)), io)
+
+    expect(io.orderRequests.length).to.be.greaterThan(1)
+    expect(io.signRequests).to.have.length(io.orderRequests.length)
+    io.orderRequests.forEach(({ url, init }, i) => {
+      const signRequest = io.signRequests[i]
+      expect(signRequest.url).to.equal(
+        `${config.infoServerAddress}/v1/createHmac/banxaTest`
+      )
+      expect(signRequest.init?.method).to.equal('POST')
+
+      const { data } = JSON.parse(String(signRequest.init?.body))
+      const [method, path, nonce] = data.split('\n')
+      expect(method).to.equal('GET')
+      expect(`https://banxa.test${path}`).to.equal(url)
+      expect(nonce).to.match(/^\d{10}$/)
+      expect(init?.headers).to.deep.include({
+        Authorization: `Bearer key:${sign(data)}:${nonce}`
+      })
+    })
+  })
+
+  it('signs with the unattested banxa key by default', async () => {
+    const params = makeParams(daysAgo(1))
+    delete params.apiKeys.hmacUser
+    const io = makeIo(() => ordersResponse())
+    await queryBanxa(params, io)
+
+    expect(io.signRequests[0].url).to.equal(
+      `${config.infoServerAddress}/v1/createHmac/banxa`
+    )
+  })
+
+  it('retries a transient info server failure', async () => {
+    const io = makeIo(
+      () => ordersResponse(),
+      undefined,
+      (requestIndex, init) =>
+        requestIndex === 0
+          ? new Response('unavailable', { status: 503 })
+          : signResponse(init)
+    )
+    const result = await queryBanxa(makeParams(daysAgo(1)), io)
+
+    expect(io.snoozes).to.deep.equal([2000])
+    expect(io.signRequests).to.have.length(io.orderRequests.length + 1)
+    expect(result.error).to.equal(undefined)
+  })
+
+  it('does not call Banxa when the info server refuses to sign', async () => {
+    const latestIsoDate = daysAgo(1)
+    const io = makeIo(
+      () => ordersResponse(),
+      undefined,
+      () => new Response('Missing attestation token', { status: 403 })
+    )
+    const result = await queryBanxa(makeParams(latestIsoDate), io)
+
+    expect(io.orderRequests).to.have.length(0)
+    expect(io.signRequests).to.have.length(1)
+    expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
+    expect(result.error).to.include(
+      'Failed to sign the Banxa request as banxaTest: 403 - Missing attestation token'
+    )
+  })
 
   it('keeps an order with an unmapped payment type', async () => {
     const io = makeIo(requestIndex =>
@@ -340,11 +444,12 @@ describe('queryBanxa', () => {
 
 describe('runPlugin with the Banxa plugin', () => {
   const realCouchDbFullpath = config.couchDbFullpath
+  const realInfoServerAddress = config.infoServerAddress
   let runPlugin: typeof import('../src/queryEngine').runPlugin
   let server: Server
   let serverUrl: string
 
-  // Stands in for both Couch and Banxa, since runPlugin talks to them directly
+  // Stands in for Couch, Banxa and the info server, since runPlugin talks to them directly
   let progressDoc: { progressCache: { latestIsoDate: string } } | undefined
   let progressSaves: number
   let orderRequests: number
@@ -361,7 +466,9 @@ describe('runPlugin with the Banxa plugin', () => {
         response.end(JSON.stringify(body))
       }
       const url = request.url ?? ''
-      if (!url.startsWith('/reports_progresscache')) {
+      if (url.startsWith('/v1/createHmac/')) {
+        send(200, { signature: 'signature' })
+      } else if (!url.startsWith('/reports_progresscache')) {
         const status = orderStatus(orderRequests++)
         send(status, status === 200 ? { data: { orders: [] } } : 'denied')
       } else if (request.method === 'GET') {
@@ -387,11 +494,13 @@ describe('runPlugin with the Banxa plugin', () => {
 
     // The engine binds its database connection to this value when it loads
     config.couchDbFullpath = serverUrl
+    config.infoServerAddress = serverUrl
     ;({ runPlugin } = await import('../src/queryEngine'))
   })
 
   after(done => {
     config.couchDbFullpath = realCouchDbFullpath
+    config.infoServerAddress = realInfoServerAddress
     server.close(done)
   })
 
@@ -414,9 +523,9 @@ describe('runPlugin with the Banxa plugin', () => {
             apiKeys: {
               apiKey: 'key',
               apiKeyV2: 'keyV2',
+              hmacUser: 'banxaTest',
               partnerId: 'edge',
-              partnerUrl: serverUrl,
-              secret: 'secret'
+              partnerUrl: serverUrl
             }
           }
         }

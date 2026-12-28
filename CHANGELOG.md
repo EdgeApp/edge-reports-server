@@ -30,6 +30,7 @@
 - changed: Show ChangeNOW with that spelling in the v2 provider list
 - changed: v2 filter dropdowns read "Select filtered" while searching, and it selects exactly the matching rows
 - changed: Save Banxa backfill progress every 12 weeks of orders
+- changed: Sign Banxa reporting requests through the info server, replacing the Banxa `secret` api key with an optional `hmacUser` that defaults to the unattested `banxa` signing key
 - fixed: Sideshift queries stop once an account has no newer completed orders
 - fixed: Changehero records orders on Arc, Monad and unmapped chains instead of losing older orders
 - fixed: Swapuz orders are recorded again through the new Swapuz Partner API

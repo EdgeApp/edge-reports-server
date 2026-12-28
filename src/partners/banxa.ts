@@ -10,9 +10,9 @@ import {
   asUnknown,
   asValue
 } from 'cleaners'
-import crypto from 'crypto'
 import { Response } from 'node-fetch'
 
+import { config } from '../config'
 import {
   EDGE_APP_START_DATE,
   FiatPaymentType,
@@ -292,7 +292,11 @@ export const asBanxaParams = asObject({
     apiKey: asString,
     partnerId: asString,
     apiKeyV2: asString,
-    secret: asString,
+    /**
+     * Names the info server's `createHmac` provider, whose secret must pair with
+     * `apiKey`. It must not require attestation, which only the app can supply.
+     */
+    hmacUser: asOptional(asString, 'banxa'),
     partnerUrl: asString
   })
 })
@@ -336,6 +340,10 @@ const asBanxaResult = asObject({
   })
 })
 
+const asCreateHmacResponse = asObject({
+  signature: asString
+})
+
 const MAX_ATTEMPTS = 5
 const PAGE_LIMIT = 200
 const ONE_DAY_MS = 1000 * 60 * 60 * 24
@@ -369,7 +377,7 @@ export async function queryBanxa(
   const { log } = pluginParams
   const ssFormatTxs: StandardTx[] = []
   const { settings, apiKeys } = asBanxaParams(pluginParams)
-  const { apiKey, partnerId, partnerUrl, secret } = apiKeys
+  const { apiKey, hmacUser, partnerId, partnerUrl } = apiKeys
   const { latestIsoDate } = settings
 
   if (apiKey == null) {
@@ -411,7 +419,8 @@ export async function queryBanxa(
               PAGE_LIMIT,
               currentPage,
               apiKey,
-              secret,
+              hmacUser,
+              log,
               io
             ),
           `Failed to fetch Banxa orders from ${startDate}`,
@@ -488,6 +497,42 @@ async function fetchWithBackoff(
   }
 }
 
+interface BanxaSignature {
+  nonce: number
+  signature: string
+}
+
+/**
+ * Asks the info server, which holds the Banxa secret, to sign a GET request.
+ * Each attempt signs a new nonce, so a retry never returns a stale one.
+ */
+async function signBanxaRequest(
+  hmacUser: string,
+  apiQuery: string,
+  log: ScopedLog,
+  io: BanxaIo
+): Promise<BanxaSignature> {
+  let nonce = 0
+  const response = await fetchWithBackoff(
+    async () => {
+      nonce = Math.floor(Date.now() / 1000)
+      return await io.fetch(
+        `${config.infoServerAddress}/v1/createHmac/${hmacUser}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: `GET\n${apiQuery}\n${nonce}` })
+        }
+      )
+    },
+    `Failed to sign the Banxa request as ${hmacUser}`,
+    log,
+    io
+  )
+  const { signature } = asCreateHmacResponse(await response.json())
+  return { nonce, signature }
+}
+
 async function fetchBanxaAPI(
   partnerUrl: string,
   startDate: string,
@@ -495,19 +540,19 @@ async function fetchBanxaAPI(
   pageLimit: number,
   page: number,
   apiKey: string,
-  secret: string,
+  hmacUser: string,
+  log: ScopedLog,
   io: BanxaIo
 ): Promise<Response> {
-  const nonce = Math.floor(new Date().getTime() / 1000)
-
   const apiQuery = `/api/orders?start_date=${startDate}&end_date=${endDate}&per_page=${pageLimit}&page=${page}`
 
-  const text = `GET\n${apiQuery}\n${nonce}`
-  const hmac = crypto
-    .createHmac('sha256', secret)
-    .update(text)
-    .digest('hex')
-  const authHeader = `${apiKey}:${hmac}:${nonce}`
+  const { nonce, signature } = await signBanxaRequest(
+    hmacUser,
+    apiQuery,
+    log,
+    io
+  )
+  const authHeader = `${apiKey}:${signature}:${nonce}`
 
   const headers = {
     Authorization: 'Bearer ' + authHeader,
