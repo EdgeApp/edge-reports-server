@@ -286,6 +286,7 @@ const filterAddNewTxs = async (
     }
   }
 
+  if (newDocs.length === 0) return
   try {
     await promiseTimeout(
       'pagination',
