@@ -92,8 +92,6 @@ export async function updateCacheBlock(
 ): Promise<void> {
   const { tsStart, tsEnd } = block
   const appAndPartnerId = `${appId}_${partnerId}`
-  const localStart = new Date(tsStart * 1000).toISOString()
-  const localEnd = new Date(tsEnd * 1000).toISOString()
 
   const query = {
     selector: {
@@ -116,7 +114,6 @@ export async function updateCacheBlock(
     limit: 1000000
   }
 
-  datelog('find txs', appAndPartnerId, localStart, localEnd)
   const data = await databases.transactions.partitionedFind(
     appAndPartnerId,
     query
@@ -181,10 +178,6 @@ export async function updateCacheBlock(
       }
     }
 
-    datelog(
-      `Update cache db ${timePeriod} cache for ${appAndPartnerId}. length = ${cacheResult.length}`
-    )
-
     for (
       let writeStart = 0;
       writeStart < cacheResult.length;
@@ -194,11 +187,7 @@ export async function updateCacheBlock(
         writeStart + BULK_WRITE_SIZE > cacheResult.length
           ? cacheResult.length
           : writeStart + BULK_WRITE_SIZE
-      // datelog(`Bulk writing docs ${start} to ${end - 1}`)
       const docs = cacheResult.slice(writeStart, writeEnd)
-      datelog(
-        `Bulk writing docs ${writeStart} to ${writeEnd} of ${cacheResult.length.toString()}`
-      )
       const results = await database.bulk({ docs })
       const failures = results.filter(result => result.error != null)
       if (failures.length > 0) {
@@ -208,10 +197,6 @@ export async function updateCacheBlock(
         )
       }
     }
-
-    datelog(
-      `Finished updating ${timePeriod} ${localStart} ${localEnd} cache for ${appAndPartnerId}`
-    )
   }
 }
 
