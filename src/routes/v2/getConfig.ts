@@ -3,6 +3,7 @@ import Router from 'express-promise-router'
 
 import partners from '../../demo/partners'
 import { reportsApps } from '../../indexApi'
+import { getAppDoc } from '../../util/lookupAppId'
 
 /**
  * Rev-share rates live on the app doc in `reports_apps`, as an optional
@@ -25,7 +26,7 @@ const getRevShareRates = async (
 ): Promise<{ [partnerId: string]: number }> => {
   // The app doc's _id IS the apiKey (same lookup validateApiKey uses), so a
   // missing doc doubles as auth failure and is thrown to the caller.
-  const doc = await reportsApps.get(apiKey)
+  const doc = await getAppDoc(reportsApps, apiKey)
   const { partnerIds } = asAppRevShareRates(doc)
   const rates: { [partnerId: string]: number } = {}
   for (const partnerId of Object.keys(partnerIds)) {
