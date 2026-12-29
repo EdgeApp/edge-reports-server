@@ -125,6 +125,7 @@ describe('queryChangeHero cursor', function() {
       'old'
     ])
     expect(result.settings.latestIsoDate).to.equal('2026-12-01T00:00:00.000Z')
+    expect(result.error).to.equal(undefined)
   })
 
   it('keeps the cursor when a later page fails', async function() {
@@ -141,5 +142,6 @@ describe('queryChangeHero cursor', function() {
     // The newer order is kept, but the unfetched range stays ahead of the cursor
     expect(result.transactions.map(tx => tx.orderId)).to.deep.equal(['new'])
     expect(result.settings.latestIsoDate).to.equal('2026-11-01T00:00:00.000Z')
+    expect(result.error).to.equal('Error: page failed')
   })
 })

@@ -254,6 +254,7 @@ export async function queryNym(
   const savedIsoDate = latestIsoDate
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -328,20 +329,20 @@ export async function queryNym(
         // Give up this run WITHOUT advancing progress (completed stays false),
         // so the unfetched remainder is re-queried next run. Already-fetched
         // records are still returned; the cache engine dedupes them by orderId.
+        queryError = String(e)
         break
       }
     }
   }
 
   if (page >= MAX_PAGES) {
-    log.warn(
-      `NYM hit the ${MAX_PAGES}-page cap; progress is not advanced, so the remainder is re-queried next run`
-    )
+    queryError = `NYM: more than ${MAX_PAGES} pages; progress is held`
   }
 
   const out: PluginResult = {
     settings: { latestIsoDate: completed ? latestIsoDate : savedIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

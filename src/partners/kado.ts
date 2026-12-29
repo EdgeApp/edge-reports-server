@@ -94,6 +94,7 @@ export async function queryKado(
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   // Orders dropped as unmappable, surfaced as a count after the walk.
   let skipped = 0
   let retry = 0
@@ -132,7 +133,8 @@ export async function queryKado(
     log(`latestIsoDate:${latestIsoDate}`)
     retry = 0
   } catch (e) {
-    log.error(String(e))
+    // The retry below only waits: nothing in this run asks again
+    queryError = String(e)
     // Retry a few times with time delay to prevent throttling
     retry++
     if (retry <= MAX_RETRIES) {
@@ -152,7 +154,8 @@ export async function queryKado(
 
   const out = {
     settings: {},
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

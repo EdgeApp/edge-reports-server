@@ -4,7 +4,6 @@ import {
   asDate,
   asEither,
   asMap,
-  asMaybe,
   asNull,
   asNumber,
   asObject,
@@ -294,15 +293,14 @@ export const asRatesV3Params = asObject({
 /**
  * Controls which plugins and app-partner combinations are disabled.
  * Set a key to `true` to disable that plugin or app-partner.
- * Example: `{ plugins: { moonpay: true }, appPartners: { "edge:moonpay": true } }`
+ * Example: `{ plugins: { moonpay: true }, appPartners: { "edge_moonpay": true } }`
+ * A malformed list throws, since reading it as empty would query the partners
+ * it switches off.
  */
-export const asDisablePartnerQuery = asMaybe(
-  asObject({
-    plugins: asObject(asBoolean),
-    appPartners: asObject(asBoolean)
-  }),
-  { plugins: {}, appPartners: {} }
-)
+export const asDisablePartnerQuery = asObject({
+  plugins: asOptional(asObject(asBoolean), {}),
+  appPartners: asOptional(asObject(asBoolean), {})
+})
 
 export type RatesV3Params = ReturnType<typeof asRatesV3Params>
 export type DisablePartnerQuery = ReturnType<typeof asDisablePartnerQuery>

@@ -17,7 +17,11 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { smartIsoDateFromTimestamp } from '../util'
+import {
+  checkResponse,
+  describeRawTx,
+  smartIsoDateFromTimestamp
+} from '../util'
 import { EdgeTokenId } from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
@@ -171,6 +175,9 @@ const paymentMethodMap: {
   }
 }
 
+/** Skip messages already logged, since every run reads the same orders. */
+const loggedSkips = new Set<string>()
+
 export async function queryBitrefill(
   pluginParams: PluginParams
 ): Promise<PluginResult> {
@@ -195,31 +202,33 @@ export async function queryBitrefill(
       'Basic ' + Buffer.from(username + ':' + password).toString('base64')
   }
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
 
   let url = `https://api.bitrefill.com/v1/orders/?limit=150`
   let count = 0
   while (true) {
     let jsonObj: ReturnType<typeof asBitrefillResult>
-    let resultText
     try {
       const result = await fetch(url, {
         method: 'GET',
         headers
       })
-      resultText = await result.text()
-      const json = await JSON.parse(resultText)
-      jsonObj = asBitrefillResult(json)
+      await checkResponse(result)
+      jsonObj = asBitrefillResult(await result.json())
     } catch (e) {
-      log.error(String(e))
-      if (resultText != null) {
-        log.error(resultText)
-      }
+      queryError = String(e)
       break
     }
     const txs = jsonObj.orders
     for (const rawTx of txs) {
-      const standardTx = processBitrefillTx(rawTx, pluginParams)
-      standardTxs.push(standardTx)
+      // One bad order must not lose the others
+      try {
+        standardTxs.push(processBitrefillTx(rawTx))
+      } catch (e) {
+        const skipError = `Skipping unprocessable order: ${String(e)}`
+        if (!loggedSkips.has(skipError)) log.error(skipError)
+        loggedSkips.add(skipError)
+      }
     }
 
     if (count > MAX_ITERATIONS) {
@@ -235,7 +244,8 @@ export async function queryBitrefill(
   }
   const out: PluginResult = {
     settings: {},
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }
@@ -248,29 +258,16 @@ export const bitrefill: PartnerPlugin = {
   pluginId: 'bitrefill'
 }
 
-export function processBitrefillTx(
-  rawTx: unknown,
-  pluginParams: PluginParams
-): StandardTx {
-  const { log } = pluginParams
+export function processBitrefillTx(rawTx: unknown): StandardTx {
   let tx: BitrefillTx
   try {
     tx = asBitrefillTx(rawTx)
   } catch (e) {
-    throw new Error(`${String(e)}: ${JSON.stringify(rawTx)}`)
+    throw new Error(`${String(e)}: ${describeRawTx(rawTx)}`)
   }
   const { isoDate, timestamp } = smartIsoDateFromTimestamp(tx.invoiceTime)
   const countryCode = countryCodeMap[tx.country]
 
-  if (tx.altcoinPrice != null) {
-    log(
-      `${tx.orderId}: ${isoDate} ${countryCode} ${tx.status} ${tx.paymentMethod} alt:${tx.altcoinPrice}`
-    )
-  } else {
-    log(
-      `${tx.orderId}: ${isoDate} ${countryCode} ${tx.status} ${tx.paymentMethod} btc:${tx.btcPrice}`
-    )
-  }
   const edgeAsset = paymentMethodMap[tx.paymentMethod]
 
   if (edgeAsset == null) {

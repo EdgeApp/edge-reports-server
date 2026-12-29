@@ -153,6 +153,8 @@ interface FakeChain {
   brokenFrom?: number
   // Make the token list fail
   tokensDown?: boolean
+  // Make reads of single orders fail
+  ordersDown?: boolean
   // Runs when the token list is read, after the scan and dating
   onTokens?: () => void
 }
@@ -206,8 +208,11 @@ const makeFakeFetch = (
     }
     const match = /^\/cosmos\/bridge\/transactions\/(.+)$/.exec(pathname)
     if (match != null) {
+      if (chain.ordersDown === true) throw new Error('Bridgeless error 503')
       const record = chain.records[match[1]]
-      if (record == null) throw new Error('Bridgeless error 404')
+      if (record == null) {
+        throw new Error('Bridgeless error 404: transaction not found')
+      }
       return { transaction: record }
     }
     throw new Error(`Unexpected url ${url}`)
@@ -354,7 +359,7 @@ describe('queryBridgeless', () => {
     })
   })
 
-  it('keeps an order it cannot read for the next run', async () => {
+  it('keeps an order the bridge has no record of yet', async () => {
     const { fetchJson } = makeFakeFetch({
       tip: 8030000,
       submits: { 8028531: [EDGE_SUBMIT_TX] },
@@ -367,6 +372,27 @@ describe('queryBridgeless', () => {
       EDGE_ORDER_ID
     ])
     expect(params.errors).to.have.length(1)
+    expect(result.error).equals(undefined)
+  })
+
+  it('fails the run when it cannot read an order', async () => {
+    const { fetchJson } = makeFakeFetch({
+      tip: 8030000,
+      submits: { 8028531: [EDGE_SUBMIT_TX] },
+      records: { [EDGE_ORDER_ID]: completeRecord },
+      ordersDown: true
+    })
+    const params = makeParams({ settings: { latestHeight: 8020000 } })
+    const result = await queryBridgeless(params, fetchJson)
+    expect(result.transactions).deep.equals([])
+    expect(result.settings.latestHeight).equals(8030000)
+    expect(Object.keys(result.settings.pendingOrders)).deep.equals([
+      EDGE_ORDER_ID
+    ])
+    expect(result.error).contains(`cannot read order ${EDGE_ORDER_ID}`)
+    expect(result.error).contains('Bridgeless error 503')
+    // The engine logs the returned error, once
+    expect(params.errors).deep.equals([])
   })
 
   it('splits windows the node cannot serve', async () => {
@@ -401,9 +427,7 @@ describe('queryBridgeless', () => {
     const result = await queryBridgeless(params, fetchJson)
     expect(result.settings.latestHeight).equals(8022000)
     expect(result.transactions).to.have.length(1)
-    expect(params.errors[params.errors.length - 1]).contains(
-      'scan stopped at height 8022000'
-    )
+    expect(result.error).contains('scan stopped at height 8022000')
   })
 
   it('stops re-reading an order with no payout after 90 days', async () => {
@@ -448,7 +472,23 @@ describe('queryBridgeless', () => {
     expect(Object.keys(result.settings.pendingOrders)).deep.equals([
       EDGE_ORDER_ID
     ])
-    expect(params.errors[0]).contains('cannot read the bridge token list')
+    expect(result.error).contains('cannot read the bridge token list')
+  })
+
+  it('fails the run when an order cannot be dated', async () => {
+    const { fetchJson } = makeFakeFetch({
+      tip: 8030000,
+      submits: { 8028531: [EDGE_SUBMIT_TX] },
+      records: { [EDGE_ORDER_ID]: completeRecord }
+    })
+    const params = makeParams({ settings: { latestHeight: 8020000 } })
+    const result = await queryBridgeless(params, async url => {
+      if (url.includes('/blockchain')) throw new Error('503')
+      return await fetchJson(url)
+    })
+    expect(result.transactions).deep.equals([])
+    expect(result.settings.latestHeight).equals(8028531)
+    expect(result.error).contains(`cannot date order ${EDGE_ORDER_ID}`)
   })
 
   it('skips a tx it cannot decode and keeps scanning', async () => {

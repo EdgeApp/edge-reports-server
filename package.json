@@ -27,6 +27,7 @@
     "stats": "node -r sucrase/register src/bin/partitionStats.ts",
     "backfillChainIds": "node -r sucrase/register src/bin/backfillChainIds.ts",
     "test": "mocha -r sucrase/register 'test/**/*.test.ts'",
+    "nettest": "mocha --config .nettest.mocharc.json",
     "demo": "parcel serve src/demo/index.html",
     "demo.v2": "parcel serve src/demoV2/index.html --dist-dir dist/v2 --public-url ./ -p 1235",
     "lint": "eslint --ext .js,.jsx,.ts,.tsx ."

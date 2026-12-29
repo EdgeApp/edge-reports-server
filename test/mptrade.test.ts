@@ -486,6 +486,22 @@ describe('queryMptrade', function() {
       before - 1
     )
     expect(params.warnings.join('\n')).to.include('narrowing the time block')
+    expect(result.error).to.equal(undefined)
+  })
+
+  it('fails when the narrowest time block still overflows', async function() {
+    const latestIsoDate = new Date().toISOString()
+    const params = makeParams({
+      apiKeys: { apiKey: 'key' },
+      settings: { latestIsoDate }
+    })
+    const result = await queryMptrade(params, 'centralized', async () => ({
+      txs: [],
+      cursor: { next: 'more' }
+    }))
+
+    expect(result.error).to.include('more than 200 pages')
+    expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
   })
 
   it('stops without retrying when the response has the wrong shape', async function() {
@@ -505,5 +521,6 @@ describe('queryMptrade', function() {
     expect(result.transactions).to.deep.equal([])
     expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
     expect(params.errors.join('\n')).to.include('unexpected response shape')
+    expect(result.error).to.include('unexpected response shape')
   })
 })

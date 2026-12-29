@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- added: Slack alerts for failed or silent partner ingestion
 - added: CI job that runs the mocha test suite on every pull request
 - added: Add Revolut fiat payment provider
 - added: Add Swapter reporting
@@ -53,6 +54,10 @@
 - fixed: v2 dashboard custom range inputs show the active range instead of resetting to fixed dates
 - fixed: v2 dashboard Share column bars line up across rows
 - fixed: Stop a failed Banxa query from moving reports progress backward or logging as a success
+- fixed: Hold partner progress when the database refuses an order
+- fixed: Report partner HTTP errors and order lists cut off at the page cap
+- fixed: Keep saved MoonPay and Transak progress when a query fails
+- fixed: Keep Transak, Exolix and Xanpool orders that share a page with a bad one
 
 ## 0.2.0
 

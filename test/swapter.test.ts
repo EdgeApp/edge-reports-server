@@ -41,5 +41,21 @@ describe('querySwapter paging', function() {
     expect(result.transactions).to.have.length(450)
     expect(result.transactions[449].orderId).to.equal('o449')
     expect(result.settings.latestIsoDate).to.equal('2026-12-01T00:00:00.000Z')
+    expect(result.error).to.equal(undefined)
+  })
+
+  it('fails and holds progress at the page cap', async function() {
+    const latestIsoDate = '2026-11-30T00:00:00.000Z'
+    const result = await querySwapter(
+      { apiKeys: { apiKey: 'key' }, settings: { latestIsoDate }, log },
+      async (apiKey, request) => ({
+        page: request.page,
+        total: 100000,
+        data: orders.slice(0, 1)
+      })
+    )
+
+    expect(result.error).to.include('more than 200 pages')
+    expect(result.settings.latestIsoDate).to.equal(latestIsoDate)
   })
 })

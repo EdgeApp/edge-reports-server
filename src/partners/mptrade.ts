@@ -97,7 +97,7 @@ interface BlockResult {
  * 'failed' means the block could not be read; 'overflow' means it holds more
  * orders than the page cap allows.
  */
-type BlockOutcome = BlockResult | 'failed' | 'overflow'
+type BlockOutcome = BlockResult | { error: string } | 'overflow'
 
 /**
  * Which of the app's two MoonPay Trade swap plugins an order went through.
@@ -242,6 +242,7 @@ export const queryMptrade = async (
   // to newest and progress advances one completed block at a time. A run that
   // fails part way keeps the blocks it finished.
   let blockMs = QUERY_TIME_BLOCK_MS
+  let queryError: string | undefined
   while (startTime < now) {
     const endTime = Math.min(startTime + blockMs, now)
     const block = await queryBlock(
@@ -251,13 +252,10 @@ export const queryMptrade = async (
       pluginParams,
       fetchPage
     )
-    if (block === 'failed') break
     if (block === 'overflow') {
       const spanMs = endTime - startTime
       if (spanMs <= MIN_QUERY_TIME_BLOCK_MS) {
-        log.error(
-          `MoonPay Trade: more than ${MAX_PAGES} pages in a ${spanMs}ms block; progress is held at ${latestIsoDate}`
-        )
+        queryError = `MoonPay Trade: more than ${MAX_PAGES} pages in a ${spanMs}ms block; progress is held at ${latestIsoDate}`
         break
       }
       blockMs = Math.max(Math.floor(spanMs / 2), MIN_QUERY_TIME_BLOCK_MS)
@@ -265,6 +263,11 @@ export const queryMptrade = async (
         `MoonPay Trade hit the ${MAX_PAGES}-page cap; narrowing the time block to ${blockMs}ms`
       )
       continue
+    }
+
+    if ('error' in block) {
+      queryError = block.error
+      break
     }
 
     for (const standardTx of block.standardTxs) {
@@ -285,7 +288,8 @@ export const queryMptrade = async (
 
   return {
     settings: { latestIsoDate },
-    transactions: [...standardTxs.values()]
+    transactions: [...standardTxs.values()],
+    error: queryError
   }
 }
 
@@ -433,7 +437,7 @@ async function queryBlock(
       log.error(String(e))
 
       retry++
-      if (retry > MAX_RETRIES) return 'failed'
+      if (retry > MAX_RETRIES) return { error: String(e) }
       log.warn(`Snoozing ${5 * retry}s`)
       await snooze(5000 * retry)
       continue
@@ -444,8 +448,9 @@ async function queryBlock(
     try {
       result = asMptradeResult(body)
     } catch (e) {
-      log.error(`MoonPay Trade: unexpected response shape: ${String(e)}`)
-      return 'failed'
+      const error = `MoonPay Trade: unexpected response shape: ${String(e)}`
+      log.error(error)
+      return { error }
     }
 
     const page = processMptradeTxs(result.txs, pluginParams)

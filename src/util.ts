@@ -90,14 +90,87 @@ export const smartIsoDateFromTimestamp = (
   }
 }
 
+const MAX_ERROR_CHARS = 300
+/** Long enough for a stack, short enough for a logged error page. */
+const MAX_LOG_CHARS = 2000
+const REFUSED_HEADER = ' is not a legal HTTP header value'
+
+/** Names a URL's host only, or nothing when the host cannot be told safely. */
+const describeUrl = (url: string): string => {
+  // An unescaped slash in a password moves the host, so userinfo hides it all
+  if (url.includes('@')) return '<url>'
+  try {
+    return `<url ${new URL(url).host}>`
+  } catch (e) {
+    return '<url>'
+  }
+}
+
+/**
+ * Removes the places a partner credential shows up in errors and logs: a URL's
+ * path, query or userinfo, and the header value node-fetch quotes when it
+ * refuses one.
+ */
+export const redactSecrets = (text: string): string => {
+  // The value can span lines, so everything before the phrase goes
+  const headerEnd = text.lastIndexOf(REFUSED_HEADER)
+  const safeText = headerEnd < 0 ? text : `<redacted>${text.slice(headerEnd)}`
+  return safeText.replace(/https?:\/\/[^\s"<>]+/gi, describeUrl)
+}
+
+const capText = (text: string, maxChars: number): string =>
+  text.length > maxChars ? `${text.slice(0, maxChars)}...` : text
+
+/** Redacts an error and caps its length, so that it is fit to post. */
+export const redactError = (text: string): string =>
+  capText(redactSecrets(text), MAX_ERROR_CHARS)
+
+const redactLog = (text: string): string =>
+  capText(redactSecrets(text), MAX_LOG_CHARS)
+
+const redactLogArg = (arg: unknown): unknown => {
+  if (typeof arg === 'string') return redactLog(arg)
+  if (arg instanceof Error) return redactLog(arg.stack ?? String(arg))
+  return arg
+}
+
+/** Adds context to an error's message, keeping where it was thrown. */
+export const wrapError = (context: string, error: unknown): Error => {
+  const out = new Error(`${context}: ${String(error)}`)
+  const frames = getStackFrames(error)
+  if (frames != null) out.stack = `${String(out)}\n${frames}`
+  return out
+}
+
+/** The call sites of a thrown error, without its message. */
+export const getStackFrames = (error: unknown): string | undefined => {
+  if (!(error instanceof Error) || error.stack == null) return
+  const frames = error.stack.split('\n').filter(line => /^\s+at /.test(line))
+  return frames.length > 0 ? redactLog(frames.join('\n')) : undefined
+}
+
+/** Throws the status and reply of a failed response. */
+export const checkResponse = async (response: Response): Promise<void> => {
+  if (response.ok) return
+  throw new Error(`HTTP ${response.status}: ${await response.text()}`)
+}
+
 /** Datelog for non-partner files. Partners should use the scoped log passed via PluginParams. */
 export const datelog = function(...args: any): void {
   const date = new Date().toISOString()
   console.log(date, ...args)
 }
 
+/** Datelog to stderr, for failures. */
+export const datelogError = function(...args: unknown[]): void {
+  console.error(new Date().toISOString(), ...args)
+}
+
 /**
- * Creates a scoped logger that prefixes all messages with ISO date and app_partnerId
+ * Creates a scoped logger that prefixes all messages with ISO date and
+ * app_partnerId. Partners log request URLs and fetch errors that carry their
+ * API keys, and whole response bodies, so every message is redacted and capped
+ * here.
  */
 export const createScopedLog = (
   appId: string,
@@ -107,17 +180,17 @@ export const createScopedLog = (
 
   const log = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.log(date, prefix, message, ...args)
+    console.log(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   log.warn = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.warn(date, prefix, message, ...args)
+    console.warn(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   log.error = (message: string, ...args: unknown[]): void => {
     const date = new Date().toISOString()
-    console.error(date, prefix, message, ...args)
+    console.error(date, prefix, redactLog(message), ...args.map(redactLogArg))
   }
 
   return log
@@ -145,7 +218,8 @@ export const retryFetch = async (
       return response
     } catch (e) {
       err = e
-      if (err.code.includes('ETIMEDOUT') === false) {
+      // Errors such as a refused header value have no code
+      if (err.code?.includes('ETIMEDOUT') !== true) {
         throw err
       }
       await snooze(5000 * retries)

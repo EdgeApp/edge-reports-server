@@ -179,6 +179,7 @@ export const querySwapter = async (
   const startIsoDate = latestIsoDate
   let newLatestIsoDate = latestIsoDate
   let completed = false
+  let queryError: string | undefined
 
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
@@ -238,20 +239,20 @@ export const querySwapter = async (
         log.warn(`Snoozing ${5 * retry}s`)
         await snooze(5000 * retry)
       } else {
+        queryError = String(e)
         break
       }
     }
   }
 
   if (pageCount >= MAX_PAGES) {
-    log.warn(
-      `Swapter hit the ${MAX_PAGES}-page cap; progress is not advanced, so the remainder is re-queried next run`
-    )
+    queryError = `Swapter: more than ${MAX_PAGES} pages; progress is held`
   }
 
   return {
     settings: { latestIsoDate: completed ? newLatestIsoDate : startIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
 }
 

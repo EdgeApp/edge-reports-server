@@ -21,7 +21,7 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { describeRawTx } from '../util'
+import { checkResponse, describeRawTx } from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -225,6 +225,7 @@ export async function queryMoonpay(
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   // Orders dropped because they could not be processed, surfaced as a count
   // after the walk so a recurring mapping gap is visible.
   let skipped = 0
@@ -248,6 +249,7 @@ export async function queryMoonpay(
     }
   }
 
+  const savedIsoDate = latestIsoDate
   // Make endDate a week after the query date
   let queryIsoDate = new Date(
     new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
@@ -273,6 +275,7 @@ export async function queryMoonpay(
           method: 'GET',
           headers
         })
+        await checkResponse(result)
         const txs = asMoonpayResult(await result.json())
 
         const page = processMoonpayTxs(txs, log)
@@ -280,12 +283,7 @@ export async function queryMoonpay(
         skipped += page.skipped
 
         if (txs.length > 0) {
-          log(
-            `sell txs ${txs.length}: ${JSON.stringify(txs.slice(-1)).slice(
-              0,
-              100
-            )}`
-          )
+          log(`sell txs ${txs.length}`)
         }
 
         if (txs.length < PER_REQUEST_LIMIT) {
@@ -302,6 +300,7 @@ export async function queryMoonpay(
           method: 'GET',
           headers
         })
+        await checkResponse(result)
         const txs = asMoonpayResult(await result.json())
         // cryptoTransactionId is a duplicate among other transactions sometimes
         // in bulk update it throws an error for document update conflict because of this.
@@ -310,12 +309,7 @@ export async function queryMoonpay(
         standardTxs.push(...page.standardTxs)
         skipped += page.skipped
         if (txs.length > 0) {
-          log(
-            `buy txs ${txs.length}: ${JSON.stringify(txs.slice(-1)).slice(
-              0,
-              100
-            )}`
-          )
+          log(`buy txs ${txs.length}`)
         }
 
         if (txs.length < PER_REQUEST_LIMIT) {
@@ -336,12 +330,11 @@ export async function queryMoonpay(
       )
     }
   } catch (e) {
-    log.error(`Error: ${e}`)
-    log(`Saving progress up until ${queryIsoDate}`)
-
-    // Set the latestIsoDate to the queryIsoDate so that the next query will
-    // query the same time range again since we had a failure in that time range
-    latestIsoDate = queryIsoDate
+    queryError = String(e)
+    // The next run queries the failed time range again. The first range starts
+    // before the saved progress, which must not move back on every failure.
+    latestIsoDate = queryIsoDate > savedIsoDate ? queryIsoDate : savedIsoDate
+    log(`Saving progress up until ${latestIsoDate}`)
   }
 
   if (skipped > 0) {
@@ -352,7 +345,8 @@ export async function queryMoonpay(
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

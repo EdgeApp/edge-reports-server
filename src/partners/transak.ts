@@ -17,6 +17,7 @@ import {
   PluginResult,
   StandardTx
 } from '../types'
+import { checkResponse, describeRawTx } from '../util'
 
 const PAGE_LIMIT = 100
 const OFFSET_ROLLBACK = 500
@@ -50,6 +51,7 @@ export async function queryTransak(
 ): Promise<PluginResult> {
   const { log } = pluginParams
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let apiKey: string
 
   let { offset = 0 } = pluginParams.settings
@@ -62,6 +64,7 @@ export async function queryTransak(
     }
   }
 
+  const savedOffset = offset
   let resultJSON
   let done = false
 
@@ -69,17 +72,24 @@ export async function queryTransak(
     const url = `https://api.transak.com/api/v2/partners/orders/?partnerAPISecret=${apiKey}&limit=${PAGE_LIMIT}&skip=${offset}`
     try {
       const result = await fetch(url)
+      await checkResponse(result)
       resultJSON = asTransakResult(await result.json())
     } catch (e) {
-      log.error(String(e))
+      queryError = String(e)
       break
     }
     const txs = resultJSON.response
 
     for (const rawTx of txs) {
-      if (asPreTransakOrder(rawTx).status === 'COMPLETED') {
-        const standardTx = processTransakTx(rawTx)
-        standardTxs.push(standardTx)
+      // One bad order must not lose the others
+      try {
+        if (asPreTransakOrder(rawTx).status === 'COMPLETED') {
+          standardTxs.push(processTransakTx(rawTx))
+        }
+      } catch (e) {
+        log.error(
+          `Skipping unprocessable order: ${String(e)}: ${describeRawTx(rawTx)}`
+        )
       }
     }
     if (txs.length < PAGE_LIMIT) {
@@ -87,12 +97,14 @@ export async function queryTransak(
     }
     offset += txs.length
   }
-  offset -= OFFSET_ROLLBACK
-  offset = offset > 0 ? offset : 0
+  // A failed run must not move back past the progress it started from
+  const minOffset = queryError == null ? 0 : savedOffset
+  offset = Math.max(offset - OFFSET_ROLLBACK, minOffset)
 
   const out: PluginResult = {
     settings: { offset },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

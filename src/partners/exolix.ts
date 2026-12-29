@@ -18,7 +18,7 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, smartIsoDateFromTimestamp } from '../util'
+import { describeRawTx, retryFetch, smartIsoDateFromTimestamp } from '../util'
 import { createTokenId, EdgeTokenId, tokenTypes } from '../util/asEdgeTokenId'
 import { EVM_CHAIN_IDS } from '../util/chainIds'
 
@@ -239,6 +239,7 @@ export async function queryExolix(
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -269,7 +270,15 @@ export async function queryExolix(
 
       const txs = result.data
       for (const rawTx of txs) {
-        const standardTx = processExolixTx(rawTx)
+        // One bad order must not lose the others
+        let standardTx: StandardTx
+        try {
+          standardTx = processExolixTx(rawTx)
+        } catch (e) {
+          const text = `${String(e)}: ${describeRawTx(rawTx)}`
+          log.error(`Skipping unprocessable order: ${text}`)
+          continue
+        }
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate
@@ -284,14 +293,15 @@ export async function queryExolix(
       }
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
     // Do not throw as we can just exit and save our progress since the API allows querying
     // from oldest to newest.
   }
 
   const out: PluginResult = {
     settings: { latestIsoDate },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }

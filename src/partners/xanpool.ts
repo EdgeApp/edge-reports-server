@@ -11,7 +11,11 @@ import {
 import fetch from 'node-fetch'
 
 import { PartnerPlugin, PluginParams, PluginResult, StandardTx } from '../types'
-import { smartIsoDateFromTimestamp } from '../util'
+import {
+  checkResponse,
+  describeRawTx,
+  smartIsoDateFromTimestamp
+} from '../util'
 
 const asXanpoolTx = asObject({
   id: asString,
@@ -62,6 +66,7 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
   }
 
   const standardTxs: StandardTx[] = []
+  let queryError: string | undefined
   let previousTimestamp = new Date(latestIsoDate).getTime() - QUERY_LOOKBACK
   if (previousTimestamp < 0) previousTimestamp = 0
   const previousLatestIsoDate = new Date(previousTimestamp).toISOString()
@@ -75,6 +80,7 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
       const response = await fetch(
         `https://${apiKey}:${apiSecret}@xanpool.com/api/v2/transactions?pageSize=${LIMIT}&page=${offset}`
       )
+      await checkResponse(response)
       const result = await response.json()
 
       const txs = asXanpoolResult(result).data
@@ -83,7 +89,15 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
         break
       }
       for (const rawTx of txs) {
-        const standardTx = processXanpoolTx(rawTx)
+        // One bad order must not lose the others
+        let standardTx: StandardTx
+        try {
+          standardTx = processXanpoolTx(rawTx)
+        } catch (e) {
+          const text = `${String(e)}: ${describeRawTx(rawTx)}`
+          log.error(`Skipping unprocessable order: ${text}`)
+          continue
+        }
         standardTxs.push(standardTx)
         if (standardTx.isoDate > latestIsoDate) {
           latestIsoDate = standardTx.isoDate
@@ -100,13 +114,14 @@ async function queryXanpool(pluginParams: PluginParams): Promise<PluginResult> {
       offset += LIMIT
     }
   } catch (e) {
-    log.error(String(e))
+    queryError = String(e)
   }
   const out = {
     settings: {
       latestIsoDate
     },
-    transactions: standardTxs
+    transactions: standardTxs,
+    error: queryError
   }
   return out
 }
