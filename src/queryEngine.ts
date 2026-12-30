@@ -2,7 +2,7 @@ import { Semaphore } from 'async-mutex'
 import nano from 'nano'
 
 import { config } from './config'
-import { pagination } from './dbutils'
+import { fetchProgress, pagination } from './dbutils'
 import { banxa } from './partners/banxa'
 import { bitaccess } from './partners/bitaccess'
 import { bitrefill } from './partners/bitrefill'
@@ -52,9 +52,9 @@ import {
   asApp,
   asApps,
   asDisablePartnerQuery,
-  asProgressSettings,
   DbTx,
   DisablePartnerQuery,
+  PartnerPlugin,
   ScopedLog,
   StandardTx
 } from './types'
@@ -64,7 +64,12 @@ import {
   promiseTimeout,
   standardizeNames
 } from './util'
-import { planTxUpdate } from './util/updateTx'
+import {
+  describeLostPayments,
+  findLostPayments,
+  keepNewestPerOrder,
+  planTxUpdate
+} from './util/updateTx'
 
 const nanoDb = nano(config.couchDbFullpath)
 
@@ -212,29 +217,28 @@ export async function queryEngine(): Promise<void> {
   }
 }
 
+/** Adds the payments that lose their order's document to `lostTxs`. */
 const filterAddNewTxs = async (
   pluginId: string,
   dbTransactions: nano.DocumentScope<StandardTx>,
-  docIds: string[],
   transactions: StandardTx[],
-  log: ScopedLog
+  log: ScopedLog,
+  lostTxs: StandardTx[],
+  getPaymentId?: PartnerPlugin['getPaymentId']
 ): Promise<void> => {
-  if (docIds.length < 1 || transactions.length < 1) return
+  const docIds = transactions.map(tx => `${pluginId}:${tx.orderId}`)
   const queryResults = await dbTransactions.fetch(
     { keys: docIds },
     { include_docs: true }
   )
 
   const newDocs: DbTx[] = []
-  for (const docId of docIds) {
+  for (let i = 0; i < transactions.length; i++) {
+    const tx = transactions[i]
+    const docId = docIds[i]
     const queryResult = queryResults.rows.find(
       doc => 'id' in doc && doc.id === docId && doc.doc != null
     )
-    const orderId = docId.split(':')[1] ?? ''
-    const tx = transactions.find(tx => tx.orderId === orderId)
-    if (tx == null) {
-      throw new Error(`Cant find tx from docId ${docId}`)
-    }
 
     if (
       queryResult == null ||
@@ -253,7 +257,12 @@ const filterAddNewTxs = async (
     } else {
       // Chain fields this read left unknown keep their stored values, so a
       // degraded run neither counts as a change nor erases a known chain.
-      const { tx: updatedTx, changedFields } = planTxUpdate(queryResult.doc, tx)
+      const { tx: updatedTx, changedFields, lostTx } = planTxUpdate(
+        queryResult.doc,
+        tx,
+        getPaymentId
+      )
+      if (lostTx != null) lostTxs.push(lostTx)
       if (changedFields.length > 0) {
         const oldStatus = queryResult.doc?.status
         const newStatus = updatedTx.status
@@ -272,43 +281,59 @@ const filterAddNewTxs = async (
     }
   }
 
-  try {
-    await promiseTimeout(
-      'pagination',
-      pagination(newDocs, dbTransactions, log),
-      log
-    )
-  } catch (e) {
-    log.error('[filterAddNewTxs] Error doing bulk transaction insert', e)
-    throw e
-  }
+  if (newDocs.length === 0) return
+  await promiseTimeout(
+    'pagination',
+    pagination(newDocs, dbTransactions, log),
+    log
+  )
 }
 
+// Every run re-reads its lookback, and would report the same dropped payments
+// for as long as it covers them. Holds the reported ones by app and partner.
+const reportedDrops = new Map<string, Set<string>>()
+
+/**
+ * Adds the payments that lose their order's document to a newer payment to
+ * `lostTxs` as it finds them, so the caller has them even when a write fails.
+ */
 async function insertTransactions(
-  transactions: StandardTx[],
+  allTransactions: StandardTx[],
   pluginId: string,
-  log: ScopedLog
-): Promise<any> {
+  log: ScopedLog,
+  lostTxs: StandardTx[],
+  getPaymentId?: PartnerPlugin['getPaymentId']
+): Promise<void> {
+  const { transactions, replaced } = keepNewestPerOrder(allTransactions)
+  lostTxs.push(...findLostPayments(replaced, transactions, getPaymentId))
   const dbTransactions: nano.DocumentScope<StandardTx> = nanoDb.db.use(
     'reports_transactions'
   )
-  let docIds: string[] = []
-  let startIndex = 0
-  for (let i = 0; i < transactions.length; i++) {
-    const transaction = transactions[i]
-    transaction.orderId = transaction.orderId.toLowerCase()
-    const key = `${pluginId}:${transaction.orderId}`
-    docIds.push(key)
-
-    // Collect a batch of docIds
-    if (docIds.length < BULK_FETCH_SIZE) continue
-
-    log(`[insertTransactions] ${startIndex} to ${i} of ${transactions.length}`)
-    await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
-    docIds = []
-    startIndex = i + 1
+  // A failed batch does not hold up the orders after it
+  const failures: string[] = []
+  for (let start = 0; start < transactions.length; start += BULK_FETCH_SIZE) {
+    const batch = transactions.slice(start, start + BULK_FETCH_SIZE)
+    for (const tx of batch) tx.orderId = tx.orderId.toLowerCase()
+    if (batch.length === BULK_FETCH_SIZE) {
+      log(`[insertTransactions] ${start} of ${transactions.length}`)
+    }
+    try {
+      await filterAddNewTxs(
+        pluginId,
+        dbTransactions,
+        batch,
+        log,
+        lostTxs,
+        getPaymentId
+      )
+    } catch (error) {
+      // The error object can hold the documents, so only its message is kept
+      failures.push(String(error))
+    }
   }
-  await filterAddNewTxs(pluginId, dbTransactions, docIds, transactions, log)
+  if (failures.length > 0) {
+    throw new Error(`${failures.length} batch(es) failed, first ${failures[0]}`)
+  }
 }
 
 interface RunPluginParams {
@@ -322,6 +347,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
   const start = Date.now()
   const log = createScopedLog(app.appId, partnerId)
   let errorText = ''
+  // Reported at the end of the run, also when a later step throws
+  const problems: string[] = []
   try {
     // obtains function that corresponds to current pluginId
     const plugin = plugins.find(plugin => plugin.pluginId === pluginId)
@@ -335,26 +362,11 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     // get progress cache to see where previous query ended
     log(`[runPlugin] Starting with plugin:${pluginId}`)
     const progressCacheFileName = `${app.appId.toLowerCase()}:${partnerId}`
-    const out = await dbProgress.get(progressCacheFileName).catch(e => {
-      if (e.error != null && e.error === 'not_found') {
-        log(`[runPlugin] Previous Progress Record Not Found`)
-        return {}
-      } else {
-        log.error('[runPlugin] Error fetching progress', e)
-      }
-    })
-
-    // initialize progress settings if unrecognized format
-    let progressSettings: ReturnType<typeof asProgressSettings>
-    try {
-      progressSettings = asProgressSettings(out)
-    } catch (e) {
-      progressSettings = {
-        progressCache: {},
-        _id: undefined,
-        _rev: undefined
-      }
-    }
+    const progressSettings = await fetchProgress(
+      dbProgress,
+      progressCacheFileName,
+      log
+    )
 
     // set apiKeys and settings for use in partner's function
     const { apiKeys } = app.partnerIds[partnerId]
@@ -372,15 +384,40 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     )
     if (result.error == null) {
       log(`[runPlugin] Successful query`)
+    } else {
+      problems.push(result.error)
     }
 
-    await promiseTimeout(
-      'insertTransactions',
-      insertTransactions(result.transactions, `${app.appId}_${partnerId}`, log),
-      log
-    ).catch(e => {
-      throw new Error(`Error inserting transactions: ${String(e)}`)
-    })
+    if (result.transactions.length > 0) {
+      const appPartnerId = `${app.appId}_${partnerId}`
+      const lostTxs: StandardTx[] = []
+      try {
+        await promiseTimeout(
+          'insertTransactions',
+          insertTransactions(
+            result.transactions,
+            appPartnerId,
+            log,
+            lostTxs,
+            plugin.getPaymentId
+          ),
+          log
+        )
+      } catch (error) {
+        throw new Error(`Error inserting transactions: ${String(error)}`)
+      } finally {
+        const reported = reportedDrops.get(appPartnerId) ?? new Set()
+        reportedDrops.set(appPartnerId, reported)
+        const lostError = describeLostPayments(
+          lostTxs,
+          reported,
+          plugin.getPaymentId
+        )
+        // Without payment ids, a repeated order may be one payment read twice
+        if (lostError != null && plugin.getPaymentId == null) log(lostError)
+        else if (lostError != null) problems.push(lostError)
+      }
+    }
     progressSettings.progressCache = result.settings
     progressSettings._id = progressCacheFileName
 
@@ -408,8 +445,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
         throw new Error(`Error inserting progress: ${String(e)}`)
       }
     }
-    if (result.error != null) {
-      errorText = `[runPlugin] ${partnerId} Error: ${result.error}`
+    if (problems.length > 0) {
+      errorText = `[runPlugin] ${partnerId} Error: ${problems.join('; ')}`
       log.error(errorText)
       return errorText
     }
@@ -420,7 +457,8 @@ export async function runPlugin(params: RunPluginParams): Promise<string> {
     log(successfulCompletionMessage)
     return successfulCompletionMessage
   } catch (e) {
-    errorText = `[runPlugin] ${partnerId} Error: ${String(e)}`
+    problems.push(String(e))
+    errorText = `[runPlugin] ${partnerId} Error: ${problems.join('; ')}`
     log.error(errorText)
     return errorText
   }

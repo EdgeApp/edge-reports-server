@@ -1,8 +1,20 @@
-import { asArray, asNumber, asObject, asOptional, asString } from 'cleaners'
+import {
+  asArray,
+  asMaybe,
+  asNumber,
+  asObject,
+  asOptional,
+  asString
+} from 'cleaners'
 import nano from 'nano'
 
 import { config } from './config'
-import { AnalyticsResult, asCacheQuery, ScopedLog } from './types'
+import {
+  AnalyticsResult,
+  asCacheQuery,
+  asProgressSettings,
+  ScopedLog
+} from './types'
 import { promiseTimeout } from './util'
 
 const BATCH_ADVANCE = 100
@@ -25,12 +37,18 @@ export const asDbReq = asObject({
 
 export type DbReq = ReturnType<typeof asDbReq>
 
+/**
+ * Writes documents in batches. Throws after the last batch if the database
+ * refused any document, such as one that changed since it was read. The error
+ * holds the count and the first cause, and the caller logs it.
+ */
 export const pagination = async <T>(
   txArray: any[],
-  partition: nano.DocumentScope<T>,
+  partition: Pick<nano.DocumentScope<T>, 'bulk'>,
   log: ScopedLog
 ): Promise<void> => {
   let numErrors = 0
+  let firstError: string | undefined
   for (let offset = 0; offset < txArray.length; offset += BATCH_ADVANCE) {
     let advance = BATCH_ADVANCE
     if (offset + BATCH_ADVANCE > txArray.length) {
@@ -46,14 +64,39 @@ export const pagination = async <T>(
     log(`[pagination] Processed ${offset + advance} txArray.`)
     for (const doc of docs) {
       if (doc.error != null) {
-        log.error(
-          `[pagination] There was an error in the batch ${doc.error}.  id: ${doc.id}. revision: ${doc.rev}`
-        )
         numErrors++
+        firstError = firstError ?? `${doc.id}: ${doc.error}`
       }
     }
   }
-  log(`[pagination] total errors: ${numErrors}`)
+  if (firstError != null) {
+    throw new Error(
+      `${numErrors} document(s) were not written, first ${firstError}`
+    )
+  }
+}
+
+const asNanoError = asObject({ error: asString })
+
+/**
+ * Reads a partner's saved progress, which is empty before its first run. Throws
+ * if the read fails or the record is malformed, since a run without its progress
+ * would start from the beginning and then save over the record.
+ */
+export const fetchProgress = async (
+  database: Pick<nano.DocumentScope<unknown>, 'get'>,
+  progressId: string,
+  log: ScopedLog
+): Promise<ReturnType<typeof asProgressSettings>> => {
+  try {
+    return asProgressSettings(await database.get(progressId))
+  } catch (error) {
+    if (asMaybe(asNanoError)(error)?.error !== 'not_found') {
+      throw new Error(`Error fetching progress: ${String(error)}`)
+    }
+    log(`[runPlugin] Previous Progress Record Not Found`)
+    return { _id: undefined, _rev: undefined, progressCache: {} }
+  }
 }
 
 export const cacheAnalytic = async (

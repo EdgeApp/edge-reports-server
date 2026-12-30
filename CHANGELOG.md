@@ -18,6 +18,7 @@
 - added: v2 dashboard Networks section and a per-chart Day/Week/Month interval with range-based defaults
 - added: rewindProgress script to rewind partner query cursors for a backfill
 - added: v2 dashboard Campaigns section: settled volume by installer campaign or promotion, with per-provider join rates
+- changed: Query Simplex through its /reporting/v1/payments API, recording refunds, payout transaction hashes and payment types
 - changed: Update sideshift plugin with new optional API fields
 - changed: Query both old and new Sideshift affiliate accounts and merge completed orders to preserve full shift history across an affiliate-account rotation
 - changed: Add signature header support to Exolix
@@ -30,6 +31,11 @@
 - changed: Show ChangeNOW with that spelling in the v2 provider list
 - changed: v2 filter dropdowns read "Select filtered" while searching, and it selects exactly the matching rows
 - changed: Save Banxa backfill progress every 12 weeks of orders
+- fixed: Update the stored payment type of an order when a later query can map it
+- fixed: Drop a refunded order's volume from the dashboard when it was the only order in its period
+- fixed: Keep an order's USD value when a later query updates the order
+- fixed: Keep updating a partner's dashboard cache after one period fails
+- fixed: Report a failed query run when an order is not saved or the saved progress cannot be read
 - fixed: Sideshift queries stop once an account has no newer completed orders
 - fixed: Changehero records orders on Arc, Monad and unmapped chains instead of losing older orders
 - fixed: Swapuz orders are recorded again through the new Swapuz Partner API

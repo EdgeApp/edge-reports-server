@@ -23,7 +23,12 @@ import {
   StandardTx,
   Status
 } from '../types'
-import { retryFetch, smartIsoDateFromTimestamp, snooze } from '../util'
+import {
+  fetchWithBackoff,
+  retryFetch,
+  smartIsoDateFromTimestamp,
+  snooze
+} from '../util'
 import {
   ChainNameToPluginIdMapping,
   createTokenId,
@@ -147,20 +152,23 @@ async function fetchBanxaCoins(
   // Fetch both buy and sell to get all coins
   for (const orderType of ['buy', 'sell']) {
     const url = `https://api.banxa.com/${partnerId}/v2/crypto/${orderType}`
-    const response = await fetchWithBackoff(
+    const rawCoins = await fetchWithBackoff(
       async () =>
-        await io.fetch(url, {
-          headers: {
-            'x-api-key': apiKeyV2,
-            Accept: 'application/json'
-          }
-        }),
+        await io.fetch(
+          url,
+          {
+            headers: {
+              'x-api-key': apiKeyV2,
+              Accept: 'application/json'
+            }
+          },
+          1
+        ),
       `Failed to fetch Banxa ${orderType} coins`,
       log,
-      io
+      io.snooze
     )
 
-    const rawCoins = await response.json()
     const coins = asBanxaCryptoResponse(rawCoins)
 
     for (const coin of coins) {
@@ -336,7 +344,6 @@ const asBanxaResult = asObject({
   })
 })
 
-const MAX_ATTEMPTS = 5
 const PAGE_LIMIT = 200
 const ONE_DAY_MS = 1000 * 60 * 60 * 24
 const ROLLBACK = ONE_DAY_MS * 7 // 7 days
@@ -402,7 +409,7 @@ export async function queryBanxa(
           `Querying ${startDate}->${endDate}, limit=${PAGE_LIMIT} page=${page}`
         )
         const currentPage = page
-        const response = await fetchWithBackoff(
+        const reply = await fetchWithBackoff(
           async () =>
             await fetchBanxaAPI(
               partnerUrl,
@@ -416,10 +423,9 @@ export async function queryBanxa(
             ),
           `Failed to fetch Banxa orders from ${startDate}`,
           log,
-          io
+          io.snooze
         )
 
-        const reply = await response.json()
         const jsonObj = asBanxaResult(reply)
         const txs = jsonObj.data.orders
         await processBanxaOrders(txs, ssFormatTxs, pluginParams, log, io)
@@ -457,37 +463,6 @@ export const banxa: PartnerPlugin = {
   pluginId: 'banxa'
 }
 
-/**
- * Retries rate limiting and server errors, calling `makeRequest` again for each
- * attempt. Any other failed response, such as a 401 or 403, throws right away.
- */
-async function fetchWithBackoff(
-  makeRequest: () => Promise<Response>,
-  errorPrefix: string,
-  log: ScopedLog,
-  io: BanxaIo
-): Promise<Response> {
-  let attempt = 0
-  while (true) {
-    attempt++
-    const response = await makeRequest()
-    if (response.ok) return response
-
-    const isTransient = response.status === 429 || response.status >= 500
-    if (!isTransient || attempt === MAX_ATTEMPTS) {
-      const text = await response.text()
-      throw new Error(`${errorPrefix}: ${response.status} - ${text}`)
-    }
-
-    const delay = 2000 * attempt
-    log.warn(
-      `Response code ${response.status}. Retrying after ${delay /
-        1000} second snooze...`
-    )
-    await io.snooze(delay)
-  }
-}
-
 async function fetchBanxaAPI(
   partnerUrl: string,
   startDate: string,
@@ -514,7 +489,8 @@ async function fetchBanxaAPI(
     'Content-Type': 'application/json'
   }
 
-  return await io.fetch(`${partnerUrl}${apiQuery}`, { headers: headers })
+  // The caller retries, with a fresh nonce for each attempt
+  return await io.fetch(`${partnerUrl}${apiQuery}`, { headers }, 1)
 }
 
 async function processBanxaOrders(
