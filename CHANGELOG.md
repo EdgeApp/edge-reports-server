@@ -53,6 +53,7 @@
 - fixed: v2 dashboard custom range inputs show the active range instead of resetting to fixed dates
 - fixed: v2 dashboard Share column bars line up across rows
 - fixed: Stop a failed Banxa query from moving reports progress backward or logging as a success
+- security: Reject API keys that CouchDB would treat as something other than a document, such as `_local/../../_all_dbs`. Nano leaves these unescaped, so a caller could reach any path on the database server with our login.
 
 ## 0.2.0
 

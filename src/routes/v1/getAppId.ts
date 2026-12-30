@@ -1,13 +1,10 @@
 import { asObject, asString } from 'cleaners'
 import Router from 'express-promise-router'
 
-import { reportsApps } from '../../indexApi'
+import { validateApiKey } from '../../util/validateApiKey'
 
 const asAppIdReq = asObject({
   apiKey: asString
-})
-const asAppIdDbReq = asObject({
-  appId: asString
 })
 
 export const getAppIdRouter = Router()
@@ -22,8 +19,7 @@ getAppIdRouter.get('/', async function(req, res) {
   }
   let appId
   try {
-    const dbResult = await reportsApps.get(queryResult.apiKey)
-    appId = asAppIdDbReq(dbResult).appId
+    appId = await validateApiKey(queryResult.apiKey)
   } catch (e) {
     res.status(400).send(`API KEY UNRECOGNIZED.`)
     return

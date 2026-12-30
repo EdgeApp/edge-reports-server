@@ -12,6 +12,7 @@ import {
   lookupOf,
   parseCampaignRange
 } from '../../util/campaigns'
+import { getAppDoc } from '../../util/lookupAppId'
 import {
   ConversionLookup,
   makeTxStore,
@@ -67,7 +68,7 @@ getCampaignsRouter.get('/', async function(req, res) {
   // Same auth as /v2/config: the app doc keyed by apiKey.
   let app: ReturnType<typeof asAppPartners>
   try {
-    app = asAppPartners(await reportsApps.get(apiKey))
+    app = asAppPartners(await getAppDoc(reportsApps, apiKey))
   } catch {
     res.status(401).send(`Invalid API Key`)
     return
