@@ -20,6 +20,8 @@ describe('lookupAppId', function() {
     couch = createServer((req, res) => {
       couchRequests.push(`${req.method ?? ''} ${req.url ?? ''}`)
       res.setHeader('content-type', 'application/json')
+      // Before Node 19, `close` waits for idle connections:
+      res.setHeader('connection', 'close')
       if (req.url === '/reports_apps/goodkey') {
         res.end(JSON.stringify({ _id: 'goodkey', appId: 'edge' }))
       } else {
